@@ -26,7 +26,13 @@ impl Error {
             message: message.into(),
         }
     }
-    pub fn native(code: i64) -> Self {
+    pub fn native(code: i64, diagnostic: &Value) -> Self {
+        if let Some(message) = quota_error_message(diagnostic) {
+            return Self {
+                code,
+                message: message.into(),
+            };
+        }
         Self {
             code,
             message: format!(
@@ -37,6 +43,61 @@ impl Error {
     pub fn wire(&self) -> Value {
         json!({"code": self.code, "message": self.message})
     }
+}
+
+// Retain only the quota category. Even the native message and detail fields
+// can contain credentials or request bodies.
+fn quota_error_message(diagnostic: &Value) -> Option<&'static str> {
+    const FIVE_HOURS: &str =
+        "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты.";
+    const WEEK: &str = "Исчерпан недельный лимит ZCode. Повторите запрос после сброса квоты.";
+    const QUOTA: &str = "Исчерпан лимит использования ZCode. Повторите запрос после сброса квоты.";
+    let mut fallback = None;
+    for error in [
+        diagnostic.pointer("/data/error"),
+        diagnostic.get("data"),
+        diagnostic.get("error"),
+        Some(diagnostic),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for field in [
+            error.pointer("/attribution/providerErrorCode"),
+            error.get("code"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            match field.as_u64().or_else(|| field.as_str()?.parse().ok()) {
+                Some(1316 | 1318 | 1320) => return Some(FIVE_HOURS),
+                Some(1317 | 1319 | 1321) => return Some(WEEK),
+                Some(1308 | 1310) => fallback = Some(QUOTA),
+                _ => {}
+            }
+        }
+        for field in [
+            "underlyingErrorMessage",
+            "underlyingErrorDetail",
+            "message",
+            "detail",
+        ] {
+            let Some(message) = error[field].as_str() else {
+                continue;
+            };
+            let message = message.to_ascii_lowercase();
+            if let Some((_, period)) = message.split_once("usage limit reached for ") {
+                let period = period.strip_prefix("the past ").unwrap_or(period);
+                let mut words = period.split(|c: char| !c.is_ascii_alphanumeric());
+                match (words.next(), words.next()) {
+                    (Some("5"), Some("hour" | "hours")) => return Some(FIVE_HOURS),
+                    (Some("7"), Some("day" | "days")) => return Some(WEEK),
+                    _ => fallback = Some(QUOTA),
+                }
+            }
+        }
+    }
+    fallback
 }
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

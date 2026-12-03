@@ -98,7 +98,7 @@ impl Peer {
                         let pending = p.pending.lock().unwrap().remove(&id.to_string());
                         if let Some(tx) = pending {
                             let r = if let Some(e) = m.get("error") {
-                                Err(Error::native(e["code"].as_i64().unwrap_or(-32603)))
+                                Err(Error::native(e["code"].as_i64().unwrap_or(-32603), e))
                             } else {
                                 Ok(m["result"].clone())
                             };
