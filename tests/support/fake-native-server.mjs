@@ -52,8 +52,22 @@ input.on("line", line => {
   if (m.method === "session/setMode") { selectedMode = m.params.mode; write({ id: m.id, result: snapshot() }); return; }
   if (m.method === "session/subscribe") { write({ id: m.id, result: { sessionId, eventSeq, events: [] } }); return; }
   if (m.method === "session/send") {
+    const quotaError = {
+      type: "model_rate_limited",
+      message: "do-not-leak-fixture-secret",
+      underlyingErrorMessage: "Usage limit reached for 5 hour. Your limit will reset at 20:00.",
+      attribution: { source: "provider", providerErrorCode: "1308", statusCode: 429 },
+    };
+    if (mode === "quota-rpc") {
+      write({ id: m.id, error: { code: -32603, message: "native failure", data: { error: quotaError } } });
+      return;
+    }
     if (mode === "error") { write({ id: m.id, error: { code: -32000, message: "do-not-leak-fixture-secret" } }); return; }
     write({ id: m.id, result: { accepted: true, sessionId, stateRevision: 1 } });
+    if (mode === "quota-event") {
+      event("turn.failed", { error: quotaError, inputId: m.params.inputId, turnPhase: "model" });
+      return;
+    }
     if (mode === "wait") return;
     if (mode === "permission") {
       pendingPermission = true;

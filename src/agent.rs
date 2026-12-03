@@ -423,7 +423,7 @@ impl Agent {
                 };
                 s.finish(result).await;
             }
-            "turn.failed" => s.finish(Err(Error::native(-32603))).await,
+            "turn.failed" => s.finish(Err(Error::native(-32603, &p["error"]))).await,
             "session.closed" => {
                 s.finish(Err(Error::new("ZCode session closed during a turn")))
                     .await

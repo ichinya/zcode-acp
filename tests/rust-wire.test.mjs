@@ -126,6 +126,16 @@ test("Concurrent cancellation requests are idempotent", async t => {
   assert.equal((await p).stopReason,"cancelled");
 });
 test("Native error contents are redacted",async t=>{const a=start(t,"error");const s=await open(a);await assert.rejects(prompt(a,s.sessionId),e=>e.code===-32000&&!e.message.includes("do-not-leak-fixture-secret"));});
+for (const mode of ["quota-event", "quota-rpc"]) {
+  test(`Five-hour quota reaches the ACP client via ${mode}`, async t => {
+    const agent = start(t, mode);
+    const session = await open(agent);
+    await assert.rejects(prompt(agent, session.sessionId), error =>
+      error.code === -32603 &&
+      error.message === "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты."
+    );
+  });
+}
 for(const mode of ["malformed","exit"])test(`Native ${mode} fails promptly`,async t=>{const a=start(t,mode);await assert.rejects(open(a),/closed/);});
 test("Quota commands do not need Node, start sessions or mix plan sources",()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"zcode-rust-quotas-"));try{

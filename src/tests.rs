@@ -423,6 +423,42 @@ async fn framing_preserves_split_unicode_and_bounds() {
     let mut r = BufReader::new(&b"12345678\n"[..]);
     assert!(read_frame(&mut r, 4).await.is_err());
 }
+#[test]
+fn quota_diagnostics_preserve_the_window_without_disclosing_native_data() {
+    for (diagnostic, expected) in [
+        (
+            json!({"attribution":{"providerErrorCode":"1316"}}),
+            "пятичасовой",
+        ),
+        (json!({"data":{"error":{"code":1320}}}), "пятичасовой"),
+        (
+            json!({"attribution":{"providerErrorCode":"1308"}, "underlyingErrorDetail":"Usage limit reached for the past 7 days."}),
+            "недельный",
+        ),
+        (
+            json!({"attribution":{"providerErrorCode":"1317"}}),
+            "недельный",
+        ),
+        (json!({"data":{"code":"1308"}}), "лимит использования"),
+        (
+            json!({"message":"Usage limit reached for 15 hours."}),
+            "лимит использования",
+        ),
+        (
+            json!({"code":429,"message":"Too many requests"}),
+            "native diagnostic contents omitted",
+        ),
+        (
+            json!({"stack":"Usage limit reached for 5 hours."}),
+            "native diagnostic contents omitted",
+        ),
+    ] {
+        let e = Error::native(-32603, &diagnostic);
+        assert_eq!(e.code, -32603);
+        assert!(e.message.contains(expected), "{}", e.message);
+    }
+}
+
 #[tokio::test]
 async fn rpc_correlates_reordered_results_and_redacts_native_errors() {
     let (a, b) = tokio::io::duplex(4096);
