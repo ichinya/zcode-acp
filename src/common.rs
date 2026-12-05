@@ -6,6 +6,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+pub const START_BALANCE_ERROR: &str =
+    "Start Plan model balance is unavailable, expired or exhausted";
 pub type Env = HashMap<String, String>;
 pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone)]
@@ -85,6 +87,11 @@ fn quota_error_message(diagnostic: &Value) -> Option<&'static str> {
             let Some(message) = error[field].as_str() else {
                 continue;
             };
+            if message.contains(START_BALANCE_ERROR) {
+                return Some(
+                    "У выбранной модели нет активного баланса в Start Plan. Выберите другую модель или план.",
+                );
+            }
             let message = message.to_ascii_lowercase();
             if let Some((_, period)) = message.split_once("usage limit reached for ") {
                 let period = period.strip_prefix("the past ").unwrap_or(period);

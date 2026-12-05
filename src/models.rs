@@ -126,11 +126,13 @@ pub fn reasoning(snapshot: &Value) -> (Vec<Value>, Value, bool) {
     .unwrap_or(Value::Null);
     (levels, value, selection)
 }
-pub fn state(snapshot: &Value, restricted: bool) -> Value {
+pub fn state(snapshot: &Value, restricted: bool, account: &crate::account::Account) -> Value {
     let s = &snapshot["settings"];
     let available: Vec<_> = list(&s["model"]["available"])
         .iter()
-        .filter(|m| m.get("disabledReason").is_none_or(Value::is_null))
+        .filter(|m| {
+            m.get("disabledReason").is_none_or(Value::is_null) && account.allows_model(&m["ref"])
+        })
         .cloned()
         .collect();
     let (models, options) = catalog(&available);

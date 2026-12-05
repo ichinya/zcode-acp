@@ -532,7 +532,44 @@ impl Account {
             return Ok(());
         }
         self.balance().await?;
-        self.start_ready = self.entitlement.as_ref().is_some_and(|e| !e.ids.is_empty());
+        Ok(())
+    }
+    pub fn allows_model(&self, model: &Value) -> bool {
+        let provider = text(&model["providerId"]);
+        if !matches!(
+            provider,
+            "account:zai-start-plan" | "account:bigmodel-start-plan"
+        ) {
+            return true;
+        }
+        self.start
+            .as_ref()
+            .is_some_and(|p| p["providerId"] == provider)
+            && self
+                .entitlement
+                .as_ref()
+                .is_some_and(|e| e.ids.iter().any(|id| id == text(&model["modelId"])))
+    }
+
+    async fn has_model_balance(&mut self, model: &Value) -> Result<bool> {
+        if self
+            .start
+            .as_ref()
+            .is_some_and(|p| p["providerId"] == model["providerId"])
+            && self.entitlement.as_ref().is_none_or(|e| e.until <= now())
+        {
+            self.balance().await?;
+        }
+        Ok(self.allows_model(model))
+    }
+
+    pub async fn check_model_balance(&mut self, model: &Value) -> Result<()> {
+        if !self.has_model_balance(model).await? {
+            let id = text(&model["modelId"]);
+            return Err(Error::invalid(format!(
+                "У модели {id} нет подтверждённого активного баланса в Start Plan. Выберите другую модель или план."
+            )));
+        }
         Ok(())
     }
     pub async fn balance(&mut self) -> Result<()> {
@@ -587,7 +624,9 @@ impl Account {
                 .as_ref()
                 .ok_or_else(|| Error::new("Start Plan catalog is unavailable"))?["config"]["builtinModelIds"],
         );
-        self.entitlement = Some(start_entitlement(&data, ids, now(), date)?);
+        let entitlement = start_entitlement(&data, ids, now(), date)?;
+        self.start_ready = !entitlement.ids.is_empty();
+        self.entitlement = Some(entitlement);
         self.balance_data = Some(data);
         self.server_date = date;
         Ok(())
@@ -661,11 +700,10 @@ impl Account {
         {
             return Err(fail());
         }
-        if self.start_ready
-            && self
-                .start
-                .as_ref()
-                .is_some_and(|s| s["providerId"] == p["providerId"])
+        if self
+            .start
+            .as_ref()
+            .is_some_and(|s| s["providerId"] == p["providerId"])
         {
             if access["mode"] != "start-plan"
                 || access["entitled"] != true
@@ -677,20 +715,8 @@ impl Account {
             {
                 return Err(fail());
             }
-            if self.entitlement.as_ref().is_none_or(|e| e.until <= now()) {
-                self.balance().await?;
-            }
-            if !self
-                .entitlement
-                .as_ref()
-                .unwrap()
-                .ids
-                .iter()
-                .any(|id| id == text(&model["modelId"]))
-            {
-                return Err(Error::new(
-                    "Start Plan model balance is unavailable, expired or exhausted",
-                ));
+            if !self.has_model_balance(model).await? {
+                return Err(Error::new(START_BALANCE_ERROR));
             }
             return Ok(json!({"headersApplied":true,"requestAuth":{"apiKey":login.jwt}}));
         }

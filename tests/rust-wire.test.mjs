@@ -119,6 +119,23 @@ test("Rust resumes a known-empty binding written by the previous JS adapter", as
   const result = await a.request("session/load", {sessionId:id,cwd:process.cwd(),mcpServers:[]});
   assert.ok(result.models.availableModels.length);
 });
+test("A resumed unfunded Start model reports its name and lets the user switch providers", async t => {
+  const agent = start(t);
+  const sessionId = `bb-native-${randomUUID()}`;
+  const state = prepareSessionState(sessionId, process.cwd(), false, agent.env);
+  const stale = {providerId: "account:zai-start-plan", modelId: "GLM-5.3-Flash"};
+  state.savePreferences({settings: {mode: {current: "build"}, model: {current: stale}}});
+  state.markReady();
+  const session = await agent.request("session/load", {sessionId, cwd: process.cwd(), mcpServers: []});
+  const staleId = session.models.currentModelId;
+  assert.ok(session.models.availableModels.every(m => m.modelId !== staleId));
+  const balanceError = /GLM-5\.3-Flash.*Start Plan/;
+  await assert.rejects(agent.request("session/set_model", {sessionId, modelId: staleId}), balanceError);
+  await assert.rejects(prompt(agent, sessionId), balanceError);
+  assert.equal(prepareSessionState(sessionId, process.cwd(), true, agent.env).inputSubmitted, false);
+  await agent.request("session/set_model", {sessionId, modelId: session.models.availableModels[0].modelId});
+  assert.equal((await prompt(agent, sessionId)).stopReason, "end_turn");
+});
 test("Concurrent cancellation requests are idempotent", async t => {
   const a = start(t,"wait"); const s = await open(a); const p = prompt(a,s.sessionId);
   await new Promise(r=>setTimeout(r,100));
