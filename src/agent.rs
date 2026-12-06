@@ -270,14 +270,23 @@ impl Agent {
                 }
             }
             *s.snapshot.lock().await=snapshot;
-            let current={let snapshot=s.snapshot.lock().await;if snapshot["settings"]["model"]["current"].is_null(){list(&snapshot["settings"]["model"]["available"]).iter().find(|m|m.get("disabledReason").is_none_or(Value::is_null)).cloned()}else{None}};
+            let current = {
+                let snapshot = s.snapshot.lock().await;
+                let account = s.account.lock().await;
+                let model = &snapshot["settings"]["model"];
+                if model["current"].is_null() || (!resume && !account.allows_model(&model["current"])) {
+                    list(&model["available"]).iter().find(|m| m.get("disabledReason").is_none_or(Value::is_null) && account.allows_model(&m["ref"])).cloned()
+                } else {
+                    None
+                }
+            };
             if let Some(model)=current{s.accept(s.native.request("session/setModel",json!({"sessionId":id,"model":models::selection(&model)})).await?).await?;}
             let unsafe_mode=self.restricted()&&s.snapshot.lock().await["settings"]["mode"]["current"]=="yolo";if unsafe_mode{s.accept(s.native.request("session/setMode",json!({"sessionId":id,"mode":"edit"})).await?).await?;}
             {let snapshot=s.snapshot.lock().await;let mut state=s.state.lock().await;state.save(json!({"ready":true}))?;state.preferences(&snapshot)?;}
             if self.closed.load(Ordering::Acquire){return Err(Error::new("Agent is closed"));}self.sessions.lock().await.insert(id.into(),s.clone());
             let subscribed=s.native.request("session/subscribe",json!({"sessionId":id,"deliveryKind":"desktop-continuous","includeSnapshot":false})).await?;s.seq.store(subscribed["eventSeq"].as_u64().unwrap_or(0),Ordering::Release);
             if resume{let snapshot=s.snapshot.lock().await;for m in list(&snapshot["messages"]){if m["info"]["role"]!="user"&&m["info"]["role"]!="assistant"{continue;}for part in list(&m["parts"]){if part["type"]=="text"||part["type"]=="reasoning"{let kind=if part["type"]=="reasoning"{"agent_thought_chunk"}else if m["info"]["role"]=="user"{"user_message_chunk"}else{"agent_message_chunk"};self.update(id,json!({"sessionUpdate":kind,"content":{"type":"text","text":part["text"]}})).await;}}}}
-            let mut response=models::state(&*s.snapshot.lock().await,self.restricted());if !resume{response["sessionId"]=json!(id);}Ok(response)
+            let mut response=models::state(&*s.snapshot.lock().await,self.restricted(), &*s.account.lock().await);if !resume{response["sessionId"]=json!(id);}Ok(response)
         }.await;
         if result.is_err() {
             self.sessions.lock().await.remove(id);
@@ -469,6 +478,11 @@ impl Agent {
         }
         {
             let snap = s.snapshot.lock().await;
+            s.account
+                .lock()
+                .await
+                .check_model_balance(&snap["settings"]["model"]["current"])
+                .await?;
             if snap["settings"]["model"]["current"].is_null()
                 && list(&snap["settings"]["model"]["available"]).is_empty()
             {
@@ -563,13 +577,23 @@ impl Agent {
         } else if method == "session/set_model" || p["configId"] == "model" {
             let selected = p.get("modelId").unwrap_or(&p["value"]);
             let snapshot = s.snapshot.lock().await;
-            let model = list(&snapshot["settings"]["model"]["available"])
+            let settings = &snapshot["settings"]["model"];
+            let current = &settings["current"];
+            if !current.is_null() && models::model_id(current) == text(selected) {
+                s.account.lock().await.check_model_balance(current).await?;
+            }
+            let model = list(&settings["available"])
                 .iter()
                 .find(|m| {
                     models::model_id(&m["ref"]) == text(selected)
                         && m.get("disabledReason").is_none_or(Value::is_null)
                 })
                 .ok_or_else(|| Error::invalid("Unknown model"))?;
+            s.account
+                .lock()
+                .await
+                .check_model_balance(&model["ref"])
+                .await?;
             (
                 "session/setModel",
                 json!({"sessionId":s.id,"model":models::selection(model)}),
@@ -598,7 +622,7 @@ impl Agent {
         let snap = s.snapshot.lock().await;
         s.state.lock().await.preferences(&snap)?;
         Ok(if method == "session/set_config_option" {
-            json!({"configOptions":models::state(&snap,self.restricted())["configOptions"]})
+            json!({"configOptions":models::state(&snap,self.restricted(), &*s.account.lock().await)["configOptions"]})
         } else {
             json!({})
         })

@@ -441,6 +441,10 @@ fn quota_diagnostics_preserve_the_window_without_disclosing_native_data() {
         ),
         (json!({"data":{"code":"1308"}}), "лимит использования"),
         (
+            json!({"data":{"error":{"underlyingErrorMessage": START_BALANCE_ERROR}}}),
+            "баланса в Start Plan",
+        ),
+        (
             json!({"message":"Usage limit reached for 15 hours."}),
             "лимит использования",
         ),
@@ -648,6 +652,48 @@ async fn both_plan_families_authenticate_without_mixing_credentials() {
         server.abort();
     }
 }
+#[tokio::test]
+async fn start_catalog_and_saved_selection_use_the_same_model_balance() {
+    let t = Temp::new();
+    let mut account = Account::new(account_fixture(&t, "zai", false)).unwrap();
+    let (origin, _, server) = mock_service(false).await;
+    account.test_origin = Some(origin);
+    account.initialize().await.unwrap();
+
+    let funded = json!({"providerId":"account:zai-start-plan","modelId":"GLM-Flash"});
+    let unfunded = json!({"providerId":"account:zai-start-plan","modelId":"GLM-Other"});
+    let coding = json!({"providerId":"account:zai-individual-coding-plan","modelId":"GLM-Other"});
+    let snapshot = json!({"settings":{"model":{"current":unfunded,"available":[
+        {"ref":unfunded},{"ref":funded},{"ref":coding}
+    ]}}});
+    let state = models::state(&snapshot, false, &account);
+    let ids: Vec<_> = list(&state["models"]["availableModels"])
+        .iter()
+        .map(|m| text(&m["modelId"]))
+        .collect();
+    assert_eq!(ids, [models::model_id(&coding), models::model_id(&funded)]);
+    assert_eq!(
+        state["configOptions"][0]["options"][1]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let error = account.check_model_balance(&unfunded).await.unwrap_err();
+    assert!(error.message.contains("GLM-Other") && error.message.contains("Start Plan"));
+    account.check_model_balance(&coding).await.unwrap();
+    account.check_model_balance(&funded).await.unwrap();
+    account.entitlement.as_mut().unwrap().ids.clear();
+    assert_eq!(
+        models::state(&snapshot, false, &account)["models"]["availableModels"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    server.abort();
+}
+
 #[tokio::test]
 async fn start_survives_rejected_coding_or_jwt_only_signin() {
     for jwt_only in [true, false] {
