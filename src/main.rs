@@ -9,6 +9,7 @@ mod quota;
 mod rpc;
 mod runtime;
 mod state;
+mod tools;
 use common::*;
 use serde_json::json;
 use std::time::Duration;

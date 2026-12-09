@@ -73,6 +73,20 @@ input.on("line", line => {
       return;
     }
     if (mode === "wait") return;
+    if (mode === "tool-cards") {
+      for (const [id, name, input, result] of [
+        ["bash", "Bash", { command: "echo first && echo second" }, { success: true, content: "first\nsecond\n" }],
+        ["read", "Read", { file_path: "report.txt" }, { success: true, content: "1\tbefore\n2\tafter" }],
+        ["edit", "Edit", { file_path: "report.txt" }, { success: true, display: { kind: "file_diff", filePath: "report.txt", structuredPatch: [{ lines: [" same", "-old", "+new"] }] } }],
+        ["failure", "Bash", { command: "exit 2" }, { success: false, content: "failure" }],
+      ]) {
+        event("model.streaming", { kind: "tool_call", toolCallId: id, toolName: name, input });
+        event("tool.updated", { kind: "scheduled", toolCallId: id, toolName: name, inputOmitted: true, inputRef: "model_stream" });
+        event("tool.updated", { kind: "result", toolCallId: id, result });
+      }
+      event("turn.completed", { response: "done", resultType: "success" });
+      return;
+    }
     if (mode === "permission") {
       pendingPermission = true;
       write({ id: "approval", method: "interaction/requestPermission", params: { sessionId, toolCallId: "tool1", toolName: "write", input: { path: "x" }, options: [

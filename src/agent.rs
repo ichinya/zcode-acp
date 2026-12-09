@@ -386,40 +386,23 @@ impl Agent {
             return;
         }
         match text(&e["type"]) {
-            "model.streaming" => match text(&p["kind"]) {
-                "text_delta" => self.chunk(s, &active, "text", text(&p["delta"])).await,
-                "reasoning_delta" => self.chunk(s, &active, "reasoning", text(&p["delta"])).await,
-                _ => {}
-            },
-            "tool.updated" if !text(&p["toolCallId"]).is_empty() => {
+            "model.streaming" | "tool.updated"
+                if !text(&p["toolCallId"]).is_empty()
+                    && (e["type"] == "tool.updated"
+                        || (p["kind"] == "tool_call" && !p["input"].is_null())) =>
+            {
                 let first = active
                     .tools
                     .lock()
                     .unwrap()
                     .insert(text(&p["toolCallId"]).to_owned());
-                let status = match text(&p["kind"]) {
-                    "result" => "completed",
-                    "error" => "failed",
-                    "scheduled" => "pending",
-                    _ => "in_progress",
-                };
-                let mut update = json!({"sessionUpdate":if first{"tool_call"}else{"tool_call_update"},"toolCallId":p["toolCallId"],"status":status});
-                if first {
-                    update["title"] = json!(p["toolName"].as_str().unwrap_or("ZCode tool"));
-                    update["kind"] = json!("other");
-                }
-                if let Some(v) = p.get("input") {
-                    update["rawInput"] = v.clone();
-                }
-                if let Some(v) = p
-                    .get("result")
-                    .filter(|v| !v.is_null())
-                    .or_else(|| p.get("error"))
-                {
-                    update["rawOutput"] = v.clone();
-                }
-                self.update(&s.id, update).await;
+                self.update(&s.id, crate::tools::update(p, first)).await;
             }
+            "model.streaming" => match text(&p["kind"]) {
+                "text_delta" => self.chunk(s, &active, "text", text(&p["delta"])).await,
+                "reasoning_delta" => self.chunk(s, &active, "reasoning", text(&p["delta"])).await,
+                _ => {}
+            },
             "turn.completed" => {
                 if !active.emitted.load(Ordering::Acquire) {
                     self.chunk(s, &active, "text", text(&p["response"])).await;

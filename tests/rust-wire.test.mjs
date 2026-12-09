@@ -37,6 +37,24 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
 
+test("tool cards preserve streamed commands, read paths, native output and confirmed diffs", async t => {
+  const agent = start(t, "tool-cards");
+  const { sessionId } = await open(agent);
+  assert.equal((await prompt(agent, sessionId)).stopReason, "end_turn");
+  const starts = agent.updates.filter(u => u.sessionUpdate === "tool_call");
+  assert.deepEqual(starts.map(u => u.kind), ["execute", "read", "edit", "execute"]);
+  assert.equal(starts[0].rawInput.command, "echo first && echo second");
+  assert.deepEqual(starts[1].locations, [{path: "report.txt"}]);
+  const terminal = agent.updates.filter(u => ["completed", "failed"].includes(u.status));
+  assert.equal(terminal[0].content[0].content.text, "first\nsecond\n");
+  assert.equal(terminal[1].content[0].content.text, "1\tbefore\n2\tafter");
+  assert.deepEqual(terminal[2].content[0], {type:"diff",path:"report.txt",oldText:"same\nold",newText:"same\nnew"});
+  assert.equal(terminal[3].status, "failed");
+  for (const update of agent.updates.filter(u => u.sessionUpdate === "tool_call_update" && u.status === "pending")) {
+    assert.equal(update.rawInput, undefined);
+  }
+});
+
 test("BB localFile attachments reach native session/send alongside the user's question", async t => {
   const agent = start(t, "echo-input");
   const { sessionId } = await open(agent);
