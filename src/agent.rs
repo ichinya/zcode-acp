@@ -10,7 +10,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -467,10 +467,26 @@ impl Agent {
             let content = match text(&b["type"]) {
                 "text" => b["text"].as_str(),
                 "resource" => b["resource"]["text"].as_str(),
+                "resource_link" => {
+                    let uri = b["uri"]
+                        .as_str()
+                        .filter(|value| !value.trim().is_empty())
+                        .ok_or_else(|| Error::invalid("Resource link requires a URI"))?;
+                    // BB prefixes the original OS path with file:// without URL encoding it.
+                    // Leave file access to ZCode and its normal tool permissions.
+                    let link = match uri.strip_prefix("file://") {
+                        Some(path) if Path::new(path).is_absolute() => {
+                            format!("[Attached file: {path}]")
+                        }
+                        _ => format!("[Attached resource: {uri}]"),
+                    };
+                    contents.push(link);
+                    continue;
+                }
                 _ => None,
             }
             .ok_or_else(|| Error::invalid("Unsupported prompt block"))?;
-            contents.push(content);
+            contents.push(content.to_owned());
         }
         let content = contents.join("\n");
         if content.trim().is_empty() {

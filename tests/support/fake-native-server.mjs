@@ -64,6 +64,10 @@ input.on("line", line => {
     }
     if (mode === "error") { write({ id: m.id, error: { code: -32000, message: "do-not-leak-fixture-secret" } }); return; }
     write({ id: m.id, result: { accepted: true, sessionId, stateRevision: 1 } });
+    if (mode === "echo-input") {
+      event("turn.completed", { response: m.params.content, resultType: "success" });
+      return;
+    }
     if (mode === "quota-event") {
       event("turn.failed", { error: quotaError, inputId: m.params.inputId, turnPhase: "model" });
       return;

@@ -37,6 +37,23 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
 
+test("BB localFile attachments reach native session/send alongside the user's question", async t => {
+  const agent = start(t, "echo-input");
+  const { sessionId } = await open(agent);
+  const file = path.join(agent.root, "отчёт #1.eml");
+  fs.writeFileSync(file, "Subject: synthetic attachment\r\n\r\nTest body");
+  const blocks = [
+    { type: "text", text: "Read this attachment" },
+    { type: "resource_link", uri: `file://${file}`, name: path.basename(file), mimeType: "message/rfc822" },
+    { type: "resource", resource: { uri: "memory:test", text: "Extra context" } },
+    { type: "resource_link", uri: "docs://report/123", name: "Report" },
+  ];
+  assert.equal((await agent.request("session/prompt", { sessionId, prompt: blocks })).stopReason, "end_turn");
+  const reply = agent.updates.filter(update => update.sessionUpdate === "agent_message_chunk").map(update => update.content.text).join("");
+  assert.equal(reply, `Read this attachment\n[Attached file: ${file}]\nExtra context\n[Attached resource: docs://report/123]`);
+  await assert.rejects(agent.request("session/prompt", { sessionId, prompt: [{ type: "resource_link", uri: "" }] }), /URI/);
+});
+
 function embeddedBundle(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"zcode embedded bundle-"));
   const fixtureBundle={root,agent:null};
