@@ -188,6 +188,17 @@ for (const mode of ["quota-event", "quota-rpc"]) {
     );
   });
 }
+for (const [mode, message, expected] of [
+  ["quota-event", "Today's free usage is used up. It resets at 00:00 UTC, in 9 h 55 min.", "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."],
+  ["quota-event", "Today's free usage is used up.", "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."],
+  ["quota-rpc", "MiMo V2.6 Pro is not part of the free tier. Add credits to use every model.", "Выбранная модель недоступна на бесплатном тарифе провайдера. Выберите бесплатную модель или пополните баланс у провайдера."],
+]) {
+  test(`ACP explains provider rejection: ${message}`, async t => {
+    const agent = start(t, mode, { FAKE_PROVIDER_MESSAGE: message + " sensitive fixture detail" });
+    const session = await open(agent);
+    await assert.rejects(prompt(agent, session.sessionId), { code: -32603, message: expected });
+  });
+}
 for(const mode of ["malformed","exit"])test(`Native ${mode} fails promptly`,async t=>{const a=start(t,mode);await assert.rejects(open(a),/closed/);});
 test("Quota commands do not need Node, start sessions or mix plan sources",()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),"zcode-rust-quotas-"));try{

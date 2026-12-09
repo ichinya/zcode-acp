@@ -29,7 +29,7 @@ impl Error {
         }
     }
     pub fn native(code: i64, diagnostic: &Value) -> Self {
-        if let Some(message) = quota_error_message(diagnostic) {
+        if let Some(message) = provider_error_message(diagnostic) {
             return Self {
                 code,
                 message: message.into(),
@@ -47,9 +47,9 @@ impl Error {
     }
 }
 
-// Retain only the quota category. Even the native message and detail fields
+// Return only recognized explanations. Even the native message and detail fields
 // can contain credentials or request bodies.
-fn quota_error_message(diagnostic: &Value) -> Option<&'static str> {
+fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
     const FIVE_HOURS: &str =
         "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты.";
     const WEEK: &str = "Исчерпан недельный лимит ZCode. Повторите запрос после сброса квоты.";
@@ -93,6 +93,18 @@ fn quota_error_message(diagnostic: &Value) -> Option<&'static str> {
                 );
             }
             let message = message.to_ascii_lowercase();
+            if message.contains("today's free usage is used up") {
+                return Some(if message.contains("it resets at 00:00 utc") {
+                    "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."
+                } else {
+                    "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."
+                });
+            }
+            if message.contains("is not part of the free tier") {
+                return Some(
+                    "Выбранная модель недоступна на бесплатном тарифе провайдера. Выберите бесплатную модель или пополните баланс у провайдера.",
+                );
+            }
             if let Some((_, period)) = message.split_once("usage limit reached for ") {
                 let period = period.strip_prefix("the past ").unwrap_or(period);
                 let mut words = period.split(|c: char| !c.is_ascii_alphanumeric());

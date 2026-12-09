@@ -55,7 +55,7 @@ input.on("line", line => {
     const quotaError = {
       type: "model_rate_limited",
       message: "do-not-leak-fixture-secret",
-      underlyingErrorMessage: "Usage limit reached for 5 hour. Your limit will reset at 20:00.",
+      underlyingErrorMessage: process.env.FAKE_PROVIDER_MESSAGE || "Usage limit reached for 5 hour. Your limit will reset at 20:00.",
       attribution: { source: "provider", providerErrorCode: "1308", statusCode: 429 },
     };
     if (mode === "quota-rpc") {
