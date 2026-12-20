@@ -255,7 +255,8 @@ impl Agent {
             if !["build","plan","edit","yolo"].contains(&mode){return Err(Error::invalid("ZCODE_NATIVE_MODE must be build, plan, edit or yolo"));}
             if self.restricted()&&mode=="yolo"{return Err(Error::invalid("Full access requires BB full permissions"));}
             let mut persisted=resume;if resume{let native=s.native.request("session/list",json!({"sessionIds":[id]})).await?;persisted=list(&native["sessions"]).iter().any(|v|v["sessionId"]==id);if !persisted&&s.state.lock().await.saved["inputSubmitted"]!=false{return Err(Error::new("Native history is missing after an input was attempted or its outcome is unknown; no new session was created and nothing was resent"));}}
-            let mcp = mcp_servers(&p["mcpServers"])?;
+            let mut mcp = mcp_servers(&p["mcpServers"])?;
+            crate::mcp::merge_user_servers(&mut mcp, &self.config.env);
             let mut params=json!({"sessionId":id,"workspace":workspace(&s.cwd),"mcpServers":mcp});if !persisted{
                 let saved=s.state.lock().await;let initial=if resume{saved.saved["preferences"]["mode"].as_str().unwrap_or(mode)}else{mode};params["mode"]=json!(if self.restricted()&&initial=="yolo"{"edit"}else{initial});params["persistence"]=json!("immediate");params["titleGenerationEnabled"]=json!(false);if resume&&!saved.saved["preferences"]["model"].is_null(){params["model"]=saved.saved["preferences"]["model"].clone();}
             }

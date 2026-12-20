@@ -288,6 +288,42 @@ fn mcp_translates_acp_stdio_and_http_without_extra_fields() {
     assert!(crate::agent::mcp_servers(&json!({})).is_err());
 }
 #[test]
+fn user_mcp_follows_the_selected_profile_and_keeps_client_precedence() {
+    let profile = Temp::new();
+    let mut env = profile.env();
+    let mut servers = vec![json!({"name":"bridge","command":"bb"})];
+    let client = servers.clone();
+    profile.write(
+        "cli/config.json",
+        &json!({"mcp":{"servers":{
+            "bridge":{"command":"other"},
+            "disabled":{"enabled":false,"command":"unused"},
+            "old-disabled":{"enable":false,"command":"unused"},
+            "broken":{"command":"bad","args":"invalid"},
+            "bad-header":{"url":"https://example.org","headers":{"secret":false}},
+            "local":{"command":"tool","args":["abc"],"environment":{"VAR":"1"},"extra":"ignored"},
+            "remote":{"type":"remote","url":"https://example.org","http_headers":{"H":"2"}},
+            "stream":{"type":"sse","url":"http://localhost/sse","alwaysLoad":true}
+        }}}),
+    );
+    crate::mcp::merge_user_servers(&mut servers, &env);
+    assert_eq!(servers, client);
+    env.insert("ZCODE_NATIVE_USER_MCP".into(), "1".into());
+    let mut empty = Vec::new();
+    crate::mcp::merge_user_servers(&mut empty, &env);
+    assert!(empty.is_empty());
+    crate::mcp::merge_user_servers(&mut servers, &env);
+    assert_eq!(
+        servers,
+        vec![
+            client[0].clone(),
+            json!({"name":"local","scope":"user","isolation":"session","command":"tool","args":["abc"],"env":[{"name":"VAR","value":"1"}]}),
+            json!({"name":"remote","scope":"user","isolation":"session","type":"http","url":"https://example.org","headers":[{"name":"H","value":"2"}]}),
+            json!({"name":"stream","scope":"user","isolation":"session","type":"sse","url":"http://localhost/sse","headers":[],"alwaysLoad":true})
+        ]
+    );
+}
+#[test]
 fn credentials_match_node_encryption_and_scope() {
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce, aead::Aead};
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -424,8 +460,17 @@ async fn framing_preserves_split_unicode_and_bounds() {
     assert!(read_frame(&mut r, 4).await.is_err());
 }
 #[test]
-fn quota_diagnostics_preserve_the_window_without_disclosing_native_data() {
+fn provider_diagnostics_explain_known_errors_without_disclosing_native_data() {
     for (diagnostic, expected) in [
+        (json!({"data":{"error":{"code":1301}}}), "код 1301"),
+        (
+            json!({"attribution":{"providerErrorCode":"1301"}}),
+            "код 1301",
+        ),
+        (
+            json!({"message":"Unrelated request [1301]"}),
+            "native diagnostic contents omitted",
+        ),
         (
             json!({"attribution":{"providerErrorCode":"1316"}}),
             "пятичасовой",

@@ -16,6 +16,10 @@ zcode-acp --permission=accept-edits
 zcode-acp usage --plan start --json
 ```
 
+Set `ZCODE_NATIVE_USER_MCP=1` to include enabled user MCP servers from the selected profile's `.zcode/cli/config.json` alongside servers supplied by the ACP client. Client names take priority. With an empty client list, ZCode handles discovery itself.
+
+Чтобы подключить включённые MCP-серверы из `.zcode/cli/config.json` выбранного профиля вместе с серверами ACP-клиента, задайте `ZCODE_NATIVE_USER_MCP=1`. При совпадении имён приоритет у клиента. Если список клиента пуст, серверы выбирает сам ZCode.
+
 Requires signed-in ZCode Desktop. The adapter automatically uses ZCode's bundled Electron/Node runtime; a separate Node.js installation is optional. A loose CLI without a recognized bundle uses Node.js 24+ from PATH. Rust is needed only when compiling. Windows session ACLs use Windows PowerShell 5.1.
 
 ACP 0.3.2+ reads ZCode 3.18.2 `enc:v2` sign-in through the existing OS credential store, or Desktop's configured secret/secret file. Legacy `enc:v1` remains supported. Desktop files and credential-store entries are never rewritten.

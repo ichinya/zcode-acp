@@ -3,6 +3,7 @@ mod agent;
 mod common;
 mod config;
 mod credentials;
+mod mcp;
 mod models;
 mod native;
 mod quota;

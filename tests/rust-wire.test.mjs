@@ -37,6 +37,27 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
 
+test("ACP merges user MCP from the profile only when enabled and keeps secrets on the host", async t => {
+  const agent = start(t, "mcp", { ZCODE_NATIVE_USER_MCP: "1" });
+  const dir = path.join(agent.root, ".zcode", "cli");
+  fs.mkdirSync(dir, { recursive: true });
+  const config = path.join(dir, "config.json");
+  const local = { command: "fixture", env: { EXAMPLE: "private-fixture" } };
+  const remote = { type: "http", url: "https://example.org", headers: { H: "private-header" } };
+  fs.writeFileSync(config, JSON.stringify({ mcp: { servers: { local, remote } } }));
+  const args = { cwd: process.cwd(), mcpServers: [{ name: "bridge", command: "bb", args: [], env: [] }] };
+  const received = () => JSON.parse(fs.readFileSync(path.join(agent.root, "received.json"), "utf8"));
+  const session = await agent.request("session/new", args);
+  assert.deepEqual(received().map(s => s.name), ["bridge", "local", "remote"]);
+  assert.deepEqual(received()[1].env, [{ name: "EXAMPLE", value: "private-fixture" }]);
+  assert.deepEqual(received()[2].headers, [{ name: "H", value: "private-header" }]);
+  assert.doesNotMatch(JSON.stringify([session, agent.updates]), /private-fixture|private-header/);
+  await agent.request("session/close", { sessionId: session.sessionId });
+  fs.writeFileSync(config, "{");
+  await agent.request("session/load", { ...args, sessionId: session.sessionId });
+  assert.deepEqual(received().map(s => s.name), ["bridge"]);
+});
+
 test("tool cards preserve streamed commands, read paths, native output and confirmed diffs", async t => {
   const agent = start(t, "tool-cards");
   const { sessionId } = await open(agent);
@@ -189,6 +210,7 @@ for (const mode of ["quota-event", "quota-rpc"]) {
   });
 }
 for (const [mode, message, expected] of [
+  ["quota-event", "[1301][System detected potentially unsafe or sensitive content in input or generation. Please avoid using prompts that may generate sensitive content. Thank you for your cooperation.][test-request-id]", "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301)."],
   ["quota-event", "Today's free usage is used up. It resets at 00:00 UTC, in 9 h 55 min.", "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."],
   ["quota-event", "Today's free usage is used up.", "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."],
   ["quota-rpc", "MiMo V2.6 Pro is not part of the free tier. Add credits to use every model.", "Выбранная модель недоступна на бесплатном тарифе провайдера. Выберите бесплатную модель или пополните баланс у провайдера."],

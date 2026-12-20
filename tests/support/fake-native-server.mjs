@@ -38,6 +38,10 @@ input.on("line", line => {
     return;
   }
   if (m.method === "session/create" || m.method === "session/resume") {
+    if (mode === "mcp") {
+      const { writeFileSync } = process.getBuiltinModule("node:fs");
+      writeFileSync(process.env.ZCODE_DATA_BASE_DIR + "/received.json", JSON.stringify(m.params.mcpServers));
+    }
     sessionId = m.params.sessionId;
     selectedMode = m.params.mode || "build";
     if (m.params.model) selectedModel = m.params.model;

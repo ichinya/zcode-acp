@@ -50,6 +50,8 @@ impl Error {
 // Return only recognized explanations. Even the native message and detail fields
 // can contain credentials or request bodies.
 fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
+    const CONTENT_FILTER: &str =
+        "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301).";
     const FIVE_HOURS: &str =
         "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты.";
     const WEEK: &str = "Исчерпан недельный лимит ZCode. Повторите запрос после сброса квоты.";
@@ -72,6 +74,7 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
         .flatten()
         {
             match field.as_u64().or_else(|| field.as_str()?.parse().ok()) {
+                Some(1301) => return Some(CONTENT_FILTER),
                 Some(1316 | 1318 | 1320) => return Some(FIVE_HOURS),
                 Some(1317 | 1319 | 1321) => return Some(WEEK),
                 Some(1308 | 1310) => fallback = Some(QUOTA),
@@ -93,6 +96,9 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
                 );
             }
             let message = message.to_ascii_lowercase();
+            if message.contains("[1301][system detected potentially unsafe or sensitive content") {
+                return Some(CONTENT_FILTER);
+            }
             if message.contains("today's free usage is used up") {
                 return Some(if message.contains("it resets at 00:00 utc") {
                     "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."
@@ -208,7 +214,7 @@ pub fn workspace(cwd: &Path) -> Value {
     let p = path_string(cwd);
     json!({"workspacePath":p,"workspaceKey":p})
 }
-pub fn storage(env: &Env) -> PathBuf {
+pub fn storage_root(env: &Env) -> PathBuf {
     env.get("ZCODE_STORAGE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
@@ -217,7 +223,9 @@ pub fn storage(env: &Env) -> PathBuf {
                 .unwrap_or_else(home)
                 .join(".zcode")
         })
-        .join("v2")
+}
+pub fn storage(env: &Env) -> PathBuf {
+    storage_root(env).join("v2")
 }
 pub fn read_json(p: impl AsRef<Path>) -> Result<Value> {
     let f = std::fs::File::open(p)?;
