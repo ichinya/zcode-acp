@@ -196,6 +196,12 @@ pub struct Account {
 }
 impl Account {
     pub fn new(env: Env) -> Result<Self> {
+        // reqwest's rustls-no-provider needs a process default before Client::build.
+        // Keep the existing provider if a prior client already installed it.
+        use tokio_rustls::rustls::crypto::CryptoProvider;
+        if CryptoProvider::get_default().is_none() {
+            let _ = crate::remote::tls_provider().install_default();
+        }
         Ok(Self {
             env,
             login: None,

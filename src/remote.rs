@@ -17,7 +17,7 @@ use tokio_rustls::{
     TlsAcceptor,
     rustls::{
         ServerConfig,
-        crypto::ring,
+        crypto::{CryptoProvider, ring},
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
 };
@@ -35,6 +35,15 @@ use url::Url;
 
 const HANDSHAKE: Duration = Duration::from_secs(12);
 const MAX_CLIENTS: usize = 32;
+
+#[expect(
+    deprecated,
+    reason = "ring lacks post-quantum support; switching the shared TLS backend requires a separate migration"
+)]
+pub(crate) fn tls_provider() -> CryptoProvider {
+    ring::default_provider()
+}
+
 #[derive(Clone, Default)]
 pub struct Options {
     pub listen: Option<String>,
@@ -131,12 +140,7 @@ impl Options {
                     .collect::<std::result::Result<Vec<_>, _>>()
                     .map_err(|_| invalid())?;
                 let key = PrivateKeyDer::from_pem_file(key).map_err(|_| invalid())?;
-                // Keep the single ring backend shared with reqwest and the WebSocket client.
-                #[expect(
-                    deprecated,
-                    reason = "ring lacks post-quantum support; switching the shared TLS backend requires a separate migration"
-                )]
-                let provider = ring::default_provider();
+                let provider = tls_provider();
                 let config = ServerConfig::builder_with_provider(Arc::new(provider))
                     .with_safe_default_protocol_versions()
                     .map_err(|_| Error::new("Cannot configure TLS protocol versions"))?

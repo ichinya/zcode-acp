@@ -147,7 +147,12 @@ pub fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 pub fn hash(s: impl AsRef<[u8]>) -> String {
-    format!("{:x}", Sha256::digest(s.as_ref()))
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(s.as_ref()) {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 pub fn now() -> f64 {
     SystemTime::now()
