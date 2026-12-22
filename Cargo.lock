@@ -2641,7 +2641,7 @@ dependencies = [
 
 [[package]]
 name = "zcode-acp"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "aes-gcm",
  "base64",
