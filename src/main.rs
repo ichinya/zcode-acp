@@ -7,6 +7,7 @@ mod mcp;
 mod models;
 mod native;
 mod quota;
+mod remote;
 mod rpc;
 mod runtime;
 mod state;
@@ -19,7 +20,26 @@ mod tests;
 use config::Config;
 #[tokio::main]
 async fn main() {
-    let result = run().await;
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let parsed = Config::parse(&args, std::env::vars().collect());
+    let network = match &parsed {
+        Ok(config) => matches!(config.command.as_str(), "serve" | "connect"),
+        Err(_) => args
+            .iter()
+            .any(|s| matches!(s.as_str(), "serve" | "connect")),
+    };
+    let result = match parsed {
+        Ok(config) => run(config).await,
+        Err(e) => Err(e),
+    };
+    if network {
+        // Tokio's blocking stdin worker may still be waiting on the ACP client.
+        if let Err(e) = result {
+            eprintln!("zcode-acp: {}", e.message);
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
     if let Err(e) = result {
         println!(
             "{}",
@@ -28,15 +48,11 @@ async fn main() {
         std::process::exit(1);
     }
 }
-async fn run() -> Result<()> {
-    let config = Config::parse(
-        &std::env::args().skip(1).collect::<Vec<_>>(),
-        std::env::vars().collect(),
-    )?;
+async fn run(config: Config) -> Result<()> {
     match config.command.as_str() {
         "help" | "h" => {
             println!(
-                "zcode-acp {} (Rust)\n  zcode-acp                          ACP over stdin/stdout\n  zcode-acp --doctor                 account/model check, no generation\n  zcode-acp inventory --json         local installation check\n  zcode-acp account-scope --json     opaque account cache scope\n  zcode-acp usage --plan coding|start --json\n  zcode-acp runtime-info --json\n  --native-entry PATH               resources/glm/zcode.cjs (overrides ZCODE_NATIVE_ENTRY)\n  --node PATH                       explicit runtime override (or ZCODE_NODE)\n  default runtime                   bundled ZCode Electron, then node from PATH\n  --permission=accept-edits|full\n  --bb-permission=...                compatibility alias",
+                "zcode-acp {} (Rust)\n  zcode-acp                          ACP over stdin/stdout\n  zcode-acp serve [--listen 127.0.0.1:8080] [--workspace DIR] [--tls-cert PEM --tls-key PEM]\n  zcode-acp connect --url wss://host:8080/\n  --token-file PATH                 serve/connect, or ZCODE_ACP_TOKEN (32+ characters)\n  zcode-acp --doctor                 account/model check, no generation\n  zcode-acp inventory --json         local installation check\n  zcode-acp account-scope --json     opaque account cache scope\n  zcode-acp usage --plan coding|start --json\n  zcode-acp runtime-info --json\n  --native-entry PATH               resources/glm/zcode.cjs (overrides ZCODE_NATIVE_ENTRY)\n  --node PATH                       explicit runtime override (or ZCODE_NODE)\n  default runtime                   bundled ZCode Electron, then node from PATH\n  --permission=accept-edits|full\n  --bb-permission=...                compatibility alias",
                 env!("CARGO_PKG_VERSION")
             );
         }
@@ -70,12 +86,21 @@ async fn run() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        _ => serve(config).await?,
+        "serve" => remote::listen(config).await?,
+        "connect" => remote::connect(config).await?,
+        _ => serve(config, tokio::io::stdin(), tokio::io::stdout()).await?,
     }
     Ok(())
 }
-async fn serve(config: Config) -> Result<()> {
-    let (peer, mut events) = rpc::Peer::start(tokio::io::stdin(), tokio::io::stdout(), true);
+async fn serve<
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+>(
+    config: Config,
+    input: R,
+    output: W,
+) -> Result<()> {
+    let (peer, mut events) = rpc::Peer::start(input, output, true);
     let agent = agent::Agent::new(config, Some(peer.clone()));
     let mut tasks = tokio::task::JoinSet::new();
     loop {

@@ -28,6 +28,7 @@ pub struct Agent {
     closed: AtomicBool,
 }
 pub struct Session {
+    _remote_lock: Option<std::fs::File>,
     pub id: String,
     cwd: PathBuf,
     pub native: Native,
@@ -117,7 +118,7 @@ impl Agent {
     pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> Result<Value> {
         if method == "initialize" {
             return Ok(
-                json!({"protocolVersion":1,"agentInfo":{"name":"zcode-cli-acp","title":"ZCode CLI (ACP)","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":true},"mcpCapabilities":{"http":true,"sse":true}},"authMethods":[]}),
+                json!({"protocolVersion":1,"agentInfo":{"name":"zcode-cli-acp","title":"ZCode CLI (ACP)","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":true},"mcpCapabilities":{"http":self.config.command!="serve","sse":self.config.command!="serve"}},"authMethods":[]}),
             );
         }
         if self.closed.load(Ordering::Acquire) {
@@ -162,7 +163,14 @@ impl Agent {
             _ => self.configure(&s, method, &p).await,
         }
     }
-    async fn open(self: &Arc<Self>, p: Value, resume: bool) -> Result<Value> {
+    async fn open(self: &Arc<Self>, mut p: Value, resume: bool) -> Result<Value> {
+        if self.config.command == "serve" {
+            if !p.is_object() {
+                return Err(Error::invalid("Expected session parameters"));
+            }
+            p["cwd"] = json!(self.config.network.workspace);
+            p["mcpServers"] = json!([]);
+        }
         let cwd = PathBuf::from(
             p["cwd"]
                 .as_str()
@@ -184,7 +192,13 @@ impl Agent {
         }
         {
             let mut creating = self.creating.lock().await;
-            if self.sessions.lock().await.contains_key(&id) || !creating.insert(id.clone()) {
+            let sessions = self.sessions.lock().await;
+            if self.config.command == "serve" && sessions.len() + creating.len() >= 8 {
+                return Err(Error::new(
+                    "Close a remote session before opening another (maximum 8 per connection)",
+                ));
+            }
+            if sessions.contains_key(&id) || !creating.insert(id.clone()) {
                 return Err(Error::invalid("Session is already open"));
             }
         }
@@ -200,9 +214,29 @@ impl Agent {
         resume: bool,
     ) -> Result<Value> {
         let state = State::prepare(id, &cwd, resume, &self.config.env).await?;
+        let remote_lock = if self.config.command == "serve" {
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .read(true)
+                .write(true)
+                .truncate(false)
+                .open(state.directory.join("remote.lock"))?;
+            lock.try_lock().map_err(|err| match err {
+                std::fs::TryLockError::WouldBlock => {
+                    Error::new("This remote session is already in use. Retry after disconnect.")
+                }
+                std::fs::TryLockError::Error(_) => {
+                    Error::new("Cannot lock remote ACP session storage.")
+                }
+            })?;
+            Some(lock)
+        } else {
+            None
+        };
         let (native, mut events) = Native::spawn(&cwd, &state.environment(&self.config.env))?;
         let account = Account::new(native.env.clone())?;
         let s = Arc::new(Session {
+            _remote_lock: remote_lock,
             id: id.into(),
             cwd,
             native,
@@ -456,6 +490,9 @@ impl Agent {
                         .as_str()
                         .filter(|value| !value.trim().is_empty())
                         .ok_or_else(|| Error::invalid("Resource link requires a URI"))?;
+                    if self.config.command=="serve" && uri.get(..5).is_some_and(|s|s.eq_ignore_ascii_case("file:")){
+                        return Err(Error::invalid("Local file links are unavailable remotely. Paste the text or provide a server path."));
+                    }
                     // BB prefixes the original OS path with file:// without URL encoding it.
                     // Leave file access to ZCode and its normal tool permissions.
                     let link = match uri.strip_prefix("file://") {

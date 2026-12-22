@@ -11,11 +11,13 @@ pub struct Config {
     pub permission: Option<String>,
     pub command: String,
     pub plan: Option<String>,
+    pub network: crate::remote::Options,
 }
 impl Config {
     pub fn parse(args: &[String], mut env: Env) -> Result<Self> {
         let mut command = "acp".to_string();
         let mut plan = None;
+        let mut network = crate::remote::Options::default();
         let mut permission = None;
         let mut bb = None;
         let mut seen = std::collections::HashSet::new();
@@ -36,6 +38,8 @@ impl Config {
                 "account-scope",
                 "usage",
                 "runtime-info",
+                "serve",
+                "connect",
             ]
             .contains(&a.as_str())
             {
@@ -51,6 +55,12 @@ impl Config {
                 .map(|(a, b)| (a, Some(b)))
                 .unwrap_or((a.as_str(), None));
             if ![
+                "--listen",
+                "--workspace",
+                "--tls-cert",
+                "--tls-key",
+                "--url",
+                "--token-file",
                 "--native-entry",
                 "--node",
                 "--plan",
@@ -83,6 +93,12 @@ impl Config {
                 "--node" => {
                     env.insert("ZCODE_NODE".into(), value);
                 }
+                "--listen" => network.listen = Some(value),
+                "--workspace" => network.workspace = Some(value),
+                "--tls-cert" => network.cert = Some(value),
+                "--tls-key" => network.key = Some(value),
+                "--url" => network.url = Some(value),
+                "--token-file" => network.token_file = Some(value),
                 "--plan" => plan = Some(value),
                 "--permission" => permission = Some(value),
                 "--bb-permission" => bb = Some(value),
@@ -100,7 +116,13 @@ impl Config {
         if command == "usage" && !matches!(plan.as_deref(), Some("coding" | "start")) {
             return Err(Error::invalid("usage requires --plan coding|start"));
         }
+        network.validate(&command)?;
+        let token = env.remove("ZCODE_ACP_TOKEN");
+        if matches!(command.as_str(), "serve" | "connect") {
+            network.load_token(token)?;
+        }
         Ok(Self {
+            network,
             env,
             permission,
             command,

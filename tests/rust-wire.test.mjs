@@ -13,11 +13,11 @@ const binary = process.env.ZCODE_ACP_BIN || fileURLToPath(new URL(`../target/rel
 const fixture = fileURLToPath(new URL("./support/fake-native-server.mjs", import.meta.url));
 const expectedVersion = fs.readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
 assert.ok(expectedVersion, "Cargo package version is required");
-function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
+function start(t, mode = "normal", extra = {}, permission = "accept-edits", args = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zcode-rust-wire-"));
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ZCODE_|TOKEN|SECRET|API_KEY|CREDENTIAL/.test(k)));
   Object.assign(env, { ZCODE_NODE: process.execPath, ZCODE_NATIVE_ENTRY: fixture, ZCODE_DATA_BASE_DIR: root, ZCODE_ACP_STATE_DIR: path.join(root,"state"), FAKE_NATIVE_MODE: mode, ...extra });
-  const child = spawn(binary, [`--bb-permission=${permission}`], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  const child = spawn(binary, [`--bb-permission=${permission}`, ...args], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
   const exit = once(child,"close"); const pending = new Map(), updates = [], permissions = []; let counter = 0, stderr = "";
   child.stdin.on("error",()=>{}); child.stderr.on("data",c=>{stderr+=c;});
   readline.createInterface({input:child.stdout}).on("line",line=>{
@@ -27,7 +27,7 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
     const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Object.assign(new Error(m.error.message),{code:m.error.code})):p.resolve(m.result);}
   });
   child.once("close",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("ACP exited: "+stderr));}pending.clear();});
-  const api={root,env,updates,permissions,
+  const api={root,env,updates,permissions, disconnect:()=>child.kill(),
     request(method,params={}) { const id=++counter; return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(new Error("ACP timeout: "+method));},15_000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");}); },
     notify(method,params={}){child.stdin.write(JSON.stringify({jsonrpc:"2.0",method,params})+"\n");},
     async close(){child.stdin.end();const timer=setTimeout(()=>child.kill(),5000);await exit;clearTimeout(timer);},
@@ -36,6 +36,86 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits") {
 }
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
+
+async function remoteServer(t, mode, permissions = []) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zcode-remote-"));
+  const token = randomUUID() + randomUUID();
+  const file = path.join(root, "client token");
+  fs.writeFileSync(file, token + "\n", {mode:0o600});
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ZCODE_|TOKEN|SECRET|API_KEY|CREDENTIAL/.test(k)));
+  Object.assign(env, {ZCODE_NODE:process.execPath, ZCODE_NATIVE_ENTRY:fixture, ZCODE_ACP_TOKEN:token,
+    ZCODE_DATA_BASE_DIR:root, ZCODE_ACP_STATE_DIR:path.join(root, "state"), FAKE_NATIVE_MODE:mode});
+  const child = spawn(binary, ["serve","--listen","127.0.0.1:0","--workspace",root,...permissions],
+    {env, stdio:["ignore","ignore","pipe"],windowsHide:true});
+  const exit = once(child, "close");
+  t.after(async () => {
+    child.kill();
+    await exit;
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:10});
+  });
+  const lines = readline.createInterface({input:child.stderr});
+  const [line] = await Promise.race([once(lines,"line"), exit.then(()=>{throw Error("Server failed to start")})]);
+  assert.match(line,/^Remote ACP listening on ws:\/\/127\.0\.0\.1:\d+$/);
+  const url=line.split(" ").at(-1);
+  const client = (permission="accept-edits") => start(t,"exit",{},permission,["connect","--url",url,"--token-file",file]);
+  return {client,root,url,token};
+}
+
+test("Remote ACP enforces auth, TLS policy and server permissions", {timeout:30000}, async t=>{
+  const {client,url,token}=await remoteServer(t,"permission");
+  function denied(args, expected, key=token) {
+    assert.throws(()=>execFileSync(binary,args,{stdio:"pipe",timeout:5000,env:{...process.env,ZCODE_ACP_TOKEN:key}}),e=>{
+      assert.equal(e.status,1);
+      assert.equal(e.stdout.length,0);
+      assert.match(String(e.stderr),expected);
+      assert.ok(!String(e.stderr).includes(key));
+      return true;
+    });
+  }
+  denied(["serve","--url",url],/requires --url/);
+  denied(["connect","--listen","127.0.0.1:8080","--url",url],/Only serve/);
+  denied(["connect","--url",url],/authentication failed/,randomUUID());
+  denied(["connect","--url",url],/32 to 512/,"bad-key");
+  denied(["connect","--url",url+"?token="+token],/without credentials/);
+  denied(["connect","--url","ws://192.0.2.1:8080"],/wss/);
+  denied(["serve","--listen","0.0.0.0:0"],/require.*tls-cert/);
+  const a=client("full");
+  assert.equal((await a.request("initialize")).protocolVersion,1);
+  const s=await open(a);
+  assert.equal(s.modes.currentModeId,"edit");
+  await assert.rejects(a.request("session/set_mode",{sessionId:s.sessionId,modeId:"yolo"}),e=>e.code===-32602);
+  await assert.rejects(a.request("session/prompt",{sessionId:s.sessionId,prompt:[{type:"resource_link",uri:"file:///local"}]}),/Local file/);
+  await prompt(a,s.sessionId);
+  assert.equal(a.permissions.length,1);
+  assert.equal(a.updates.at(-1).content.text,"allow");
+  await a.request("session/close",{sessionId:s.sessionId});
+  await a.close();
+});
+
+test("Remote ACP isolates parallel peers, pins cwd and resumes after dropped transport", {timeout:45000}, async t=>{
+  const {root,client}=await remoteServer(t,"mcp",["--permission=full"]);
+  const a=client(), b=client("full");
+  const params={cwd:"invalid-client-cwd",mcpServers:[{name:"local",command:"do-not-forward",args:[],env:[]}]};
+  const [first,second]=await Promise.all([a.request("session/new",params),b.request("session/new",params)]);
+  assert.notEqual(first.sessionId,second.sessionId);
+  assert.equal(first.modes.currentModeId,"edit");
+  assert.equal(second.modes.currentModeId,"yolo");
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root,"received.json"))),[]);
+  const id={sessionId:first.sessionId};
+  await assert.rejects(b.request("session/load",id),/already in use/);
+  await assert.rejects(prompt(b,id.sessionId),/Unknown native session/);
+  a.disconnect();
+  await a.close();
+  const c=client();
+  for(let n=0;;n++) {
+    try { await c.request("session/load",id); break; }
+    catch(e){ if(n>=20 || !e.message.includes("already in use")) throw e; await new Promise(resolve=>setTimeout(resolve,100)); }
+  }
+  assert.equal((await prompt(c,id.sessionId)).stopReason,"end_turn");
+  await c.request("session/close",id);
+  await b.request("session/close",{sessionId:second.sessionId});
+  await Promise.all([b.close(),c.close()]);
+});
 
 test("ACP merges user MCP from the profile only when enabled and keeps secrets on the host", async t => {
   const agent = start(t, "mcp", { ZCODE_NATIVE_USER_MCP: "1" });

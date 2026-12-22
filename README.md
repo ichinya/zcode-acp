@@ -16,6 +16,34 @@ zcode-acp --permission=accept-edits
 zcode-acp usage --plan start --json
 ```
 
+## Remote ACP / Удалённый ACP
+
+With 0.4.0+ on both ends, run `serve` on the signed-in ZCode machine. Run `connect` as the ACP client's stdio command. Without a subcommand, local stdio works as before.
+
+В версии 0.4.0+ запустите `serve` на машине со входом в ZCode. Команду `connect` укажите в ACP-клиенте для работы через stdin/stdout. Без подкоманды адаптер работает локально.
+
+```sh
+# Server / Сервер
+zcode-acp serve --workspace . --listen 127.0.0.1:8080
+
+# Client via SSH tunnel / Клиент через SSH-туннель
+zcode-acp connect --url ws://127.0.0.1:8080/
+
+# Direct TLS / Прямое подключение по TLS
+zcode-acp serve --workspace . --listen 10.0.0.5:8443 --tls-cert chain.pem --tls-key key.pem
+zcode-acp connect --url wss://zcode.example.com:8443/
+```
+
+Generate a random secret once (e.g. 32 random bytes encoded in hex). Save the same secret outside the project on both machines with owner-only access. In priority order, use `--token-file PATH`, `ZCODE_ACP_TOKEN` or `~/.zcode-bridge/remote.token`. The client sends a bearer token in the WebSocket handshake. Use one JSON-RPC object per text message. Plain WebSockets are loopback-only. The client verifies the TLS certificate. [Token and tunnel setup](https://ichinya.github.io/bb-plugin-zcode/en/configuration.html#remote-acp).
+
+Only trusted operators should have this token. Commands run on the server under its OS account. The starting directory is fixed by the server, without filesystem isolation. Both sides must request `--permission=full` for full access. Client MCP definitions and local file links are unsupported. Each connection owns its sessions. After a disconnect, restart the client and use `session/load` with the saved ID. A request may have already run and is never automatically resent.
+
+Создайте общий случайный токен один раз, например 32 случайных байта в шестнадцатеричной записи. Храните обе копии вне проекта с доступом только для владельца. Порядок поиска — `--token-file PATH`, `ZCODE_ACP_TOKEN`, затем `~/.zcode-bridge/remote.token`. Клиент передаёт токен при подключении. Обычный WebSocket разрешён только на локальном адресе. Для прямого подключения клиент проверяет сертификат TLS. [Настройка токена и туннеля](https://ichinya.github.io/bb-plugin-zcode/ru/configuration.html).
+
+Владелец токена может выполнять команды от имени серверного пользователя. Сервер задаёт начальную папку без изоляции файловой системы. Для полного доступа обе стороны должны указать `--permission=full`. Клиентские MCP и ссылки на локальные файлы недоступны. После обрыва запустите клиент заново и вызовите `session/load` с сохранённым ID. Последний запрос мог выполниться, поэтому адаптер его автоматически не повторяет.
+
+## Local setup / Локальная настройка
+
 Set `ZCODE_NATIVE_USER_MCP=1` to include enabled user MCP servers from the selected profile's `.zcode/cli/config.json` alongside servers supplied by the ACP client. Client names take priority. With an empty client list, ZCode handles discovery itself.
 
 Чтобы подключить включённые MCP-серверы из `.zcode/cli/config.json` выбранного профиля вместе с серверами ACP-клиента, задайте `ZCODE_NATIVE_USER_MCP=1`. При совпадении имён приоритет у клиента. Если список клиента пуст, серверы выбирает сам ZCode.
