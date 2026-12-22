@@ -1,6 +1,6 @@
 [package]
 name = "zcode-acp"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 license = "Apache-2.0"
 description = "Native ACP adapter for ZCode, with Coding Plan and Start Plan quotas"
@@ -13,6 +13,7 @@ chrono = "0.4"
 dirs = "6"
 futures-util = { version = "0.3", features = ["sink"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "system-proxy"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 subtle = "2"

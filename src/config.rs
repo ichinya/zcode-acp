@@ -14,6 +14,37 @@ pub struct Config {
     pub network: crate::remote::Options,
 }
 impl Config {
+    pub fn project_catalog(&self) -> Result<Vec<crate::projects::Project>> {
+        let mut projects = self.network.projects.clone();
+        if self.network.desktop_projects {
+            projects = crate::desktop::projects(&self.env, projects)?;
+        }
+        if let Some(id) = &self.network.selected {
+            projects.retain(|p| {
+                &p.id == id
+                    && self
+                        .network
+                        .pinned_cwd
+                        .as_ref()
+                        .is_none_or(|cwd| &p.cwd == cwd)
+            });
+            if projects.is_empty() {
+                return Err(Error::invalid("Selected project is no longer available"));
+            }
+        }
+        Ok(projects)
+    }
+
+    pub async fn current_projects(&self) -> Result<Vec<crate::projects::Project>> {
+        if !self.network.desktop_projects {
+            return self.project_catalog();
+        }
+        let config = self.clone();
+        tokio::task::spawn_blocking(move || config.project_catalog())
+            .await
+            .map_err(|_| Error::new("Cannot list Desktop projects"))?
+    }
+
     pub fn parse(args: &[String], mut env: Env) -> Result<Self> {
         let mut command = "acp".to_string();
         let mut plan = None;
@@ -25,6 +56,14 @@ impl Config {
         let mut i = 0;
         while i < args.len() {
             let a = &args[i];
+            if a == "--desktop-projects" {
+                if network.desktop_projects {
+                    return Err(Error::invalid("Duplicate option: --desktop-projects"));
+                }
+                network.desktop_projects = true;
+                i += 1;
+                continue;
+            }
             if a == "--json" || a == "--stdio" {
                 i += 1;
                 continue;
@@ -126,8 +165,15 @@ impl Config {
         network.validate(&command)?;
         match command.as_str() {
             "serve" => {
-                network.projects =
-                    crate::projects::configure(network.workspace.as_deref(), &projects)?
+                if !network.desktop_projects || network.workspace.is_some() || !projects.is_empty()
+                {
+                    network.projects =
+                        crate::projects::configure(network.workspace.as_deref(), &projects)?;
+                }
+                if network.desktop_projects {
+                    // Fail at startup if the chosen profile cannot be read.
+                    crate::desktop::projects(&env, network.projects.clone())?;
+                }
             }
             "connect" if projects.len() == 1 => {
                 crate::projects::validate_id(&projects[0])?;

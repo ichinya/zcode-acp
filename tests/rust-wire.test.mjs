@@ -126,6 +126,79 @@ test("Remote discovery reads only configured projects, active models and their s
   await b.close(); await a.close();
 });
 
+test("Desktop projects are opt-in, live, read-only and scoped to the pinned workspace", {timeout:45000}, async t=>{
+  const {DatabaseSync}=await import("node:sqlite");
+  let db, file;
+  const {client,root,url,token}=await remoteServer(t,"normal",dir=>{
+    const v2=path.join(dir,".zcode","v2");
+    fs.mkdirSync(v2,{recursive:true});
+    file=path.join(v2,"tasks-index.sqlite");
+    db=new DatabaseSync(file);
+    t.after(()=>db.close());
+    db.exec(`
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE projects(project_id TEXT PRIMARY KEY,host_id TEXT,name TEXT,deleted INTEGER,position INTEGER,pinned INTEGER);
+      CREATE TABLE project_roots(project_id TEXT,root_path TEXT,is_primary INTEGER);
+      CREATE TABLE tasks(task_id TEXT,project_id TEXT,host_id TEXT,workspace_path TEXT,title TEXT,model TEXT,task_status TEXT,
+        created_at INTEGER,updated_at INTEGER,archived INTEGER,deleted INTEGER,cli_deleted INTEGER,
+        cli_title TEXT,cli_last_outcome TEXT,cli_updated_at INTEGER,meta_json TEXT,workspace_key TEXT GENERATED ALWAYS AS (workspace_path));
+    `);
+    for(const [i,id] of ["alpha","beta","deleted","ssh","missing"].entries()){
+      const cwd=path.join(dir,id);
+      if(id!=="missing")fs.mkdirSync(cwd);
+      db.prepare("INSERT INTO projects VALUES(?,?,?,?,?,0)").run(id,id==="ssh"?"other":"local",id+" name",Number(id==="deleted"),i);
+      db.prepare("INSERT INTO project_roots VALUES(?,?,1)").run(id,cwd);
+      db.prepare("INSERT INTO tasks VALUES(?,?,'local',?,?,'glm','completed',1,?,0,0,NULL,NULL,NULL,NULL,'private-field')").run("task-"+id,id,cwd,"Title "+id,100+i);
+    }
+    db.prepare("INSERT INTO project_roots VALUES('alpha',?,0)").run(dir);
+    db.prepare("INSERT INTO tasks VALUES('alone',NULL,'local',?,'Standalone',NULL,NULL,1,55,0,0,0,NULL,NULL,NULL,'private-field')").run(dir);
+    for(const flag of ["deleted","archived","cli_deleted"]){
+      db.exec(`INSERT INTO tasks (task_id,project_id,host_id,title,updated_at,created_at,deleted,archived) VALUES ('${flag}','alpha','local','not-listed',1,1,0,0);
+        UPDATE tasks SET ${flag}=1 WHERE task_id='${flag}';`);
+    }
+    db.exec("INSERT INTO tasks (task_id,project_id,host_id,title,updated_at,created_at,deleted,archived) VALUES ('placeholder','alpha','local','',0,0,0,0)");
+    return ["--desktop-projects"];
+  });
+  const a=client(), b=client("accept-edits","alpha");
+  const stamp=()=>["","-wal"].map(s=>fs.readFileSync(file+s));
+  const before=stamp();
+  assert.equal((await a.request("initialize")).agentCapabilities._meta.zcode.desktopProjects,true);
+  const projects=await a.request("project/list");
+  assert.deepEqual(projects.projects.map(p=>p.projectId),["alpha","beta","missing"]);
+  assert.equal(projects.projects[0].name,"alpha name");
+  assert.equal(projects.projects[2].available,false);
+  assert.deepEqual((await b.request("project/list")).projects,[projects.projects[0]]);
+  const rows=(await a.request("session/list")).sessions;
+  assert.deepEqual(rows.map(s=>s.title),["Title missing","Title beta","Title alpha","Standalone"]);
+  assert.doesNotMatch(JSON.stringify(rows),/private-field/);
+  const task=rows[2];
+  assert.equal(task._meta.zcode.resumable,false);
+  assert.equal(task._meta.zcode.model,"glm");
+  assert.equal(task._meta.zcode.status,"completed");
+  assert.deepEqual((await b.request("session/list")).sessions,[task]);
+  assert.deepEqual((await a.request("session/list",{projectId:"beta"})).sessions,[rows[1]]);
+  assert.deepEqual((await a.request("session/list",{cwd:task.cwd})).sessions,[task]);
+  assert.deepEqual(JSON.parse(execFileSync(binary,["connect","--url",url,"--list","tasks","--project","alpha"],{env:{...process.env,ZCODE_ACP_TOKEN:token},stdio:"pipe",timeout:10000})).sessions,[task]);
+  await assert.rejects(a.request("session/load",{sessionId:task.sessionId}),/read-only/);
+  await assert.rejects(a.request("session/new",{projectId:"missing"}),/unavailable/);
+  await assert.rejects(b.request("session/new",{projectId:"beta"}),/Unknown project/);
+  assert.equal(fs.existsSync(path.join(root,"state")),false);
+  const created=await a.request("session/new",{_meta:{zcode:{projectId:"alpha",title:"New project task"}},cwd:"/ignored",mcpServers:[]});
+  await a.request("session/close",{sessionId:created.sessionId});
+  const combined=(await b.request("session/list")).sessions;
+  assert.equal(combined[0].sessionId,created.sessionId);
+  assert.equal(combined[0].cwd,task.cwd);
+  assert.equal(combined[0].title,"New project task");
+  assert.deepEqual(combined[1],task);
+  assert.deepEqual((await b.request("session/list",{_meta:{zcode:{source:"desktop"}}})).sessions,[task]);
+  assert.deepEqual(stamp(),before);
+  db.exec("UPDATE projects SET name='Renamed' WHERE project_id='beta'; UPDATE projects SET deleted=1 WHERE project_id='alpha'");
+  assert.equal((await a.request("project/list")).projects[0].name,"Renamed");
+  await assert.rejects(b.request("session/list"),/no longer available/);
+  await assert.rejects(b.request("session/new",{}),/no longer available/);
+  await b.close();await a.close();
+});
+
 test("Remote ACP enforces auth, TLS policy and server permissions", {timeout:30000}, async t=>{
   const {client,url,token}=await remoteServer(t,"permission");
   function denied(args, expected, key=token) {

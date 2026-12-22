@@ -74,6 +74,40 @@ Remote discovery only lists remote sessions in configured directories. Local std
 
 Сервер показывает только удалённые сессии из настроенных папок. Локальный адаптер показывает локальные сессии. Сервер игнорирует путь с компьютера клиента при создании чата и восстанавливает сохранённые сессии в исходном проекте.
 
+### Desktop projects and tasks / Проекты и задачи Desktop · 0.4.2+
+
+Enable **only on a trusted server**. Every token holder can see local project names and paths, task titles, models and statuses, including tasks without a project. The switch is off by default. It also exposes projects added later. With an SSH tunnel, keep the same token setup as above.
+
+Включайте **только на доверенном сервере**. Владелец токена увидит локальные проекты и пути к ним, названия задач, модели и статусы, включая задачи без проекта. По умолчанию доступ выключен. Новые проекты тоже появятся в списке. Токен и SSH-туннель настройте как описано выше.
+
+```sh
+# Server / Сервер
+zcode-acp serve --desktop-projects
+
+# Client / Клиент
+zcode-acp connect --url ws://127.0.0.1:8080/ --list projects
+zcode-acp connect --url ws://127.0.0.1:8080/ --list tasks
+zcode-acp connect --url ws://127.0.0.1:8080/ --project PROJECT_ID --list sessions
+```
+
+Replace `PROJECT_ID` with a returned `projectId`. In BB enter the same value in **Remote project ID**. Use `session/new` for a new ACP task in the project's primary folder. To give it a name, send the following parameters over ACP.
+
+Подставьте полученный `projectId` вместо `PROJECT_ID`. В BB укажите его в поле **ID удалённого проекта**. Команда `session/new` создаёт задачу ACP в основной папке проекта. Для именованной задачи передайте параметры через ACP.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/client","mcpServers":[],"_meta":{"zcode":{"projectId":"PROJECT_ID","title":"Review tests"}}}}
+```
+
+- The adapter reads the selected profile's `.zcode/v2/tasks-index.sqlite` in read-only mode. It ignores remote hosts, archived/deleted tasks and empty placeholders. A missing folder has `available:false`. Manual projects come first. A manual ID for the same folder takes precedence. Without manual projects, the first available Desktop folder is the default.
+- `--list tasks` returns Desktop entries only. `--list sessions` also includes resumable ACP sessions. Both support `--cursor`. For `session/list`, set `_meta.zcode.source` to `desktop` or `acp` to filter. Ungrouped tasks appear only without a project filter or pin.
+- Check `agentCapabilities._meta.zcode.desktopProjects` and each row's `_meta.zcode.resumable`. Desktop tasks are metadata only. Continue them in Desktop. New ACP tasks keep their own history outside Desktop and do not appear in its sidebar.
+
+Адаптер читает `.zcode/v2/tasks-index.sqlite` выбранного профиля в режиме «только чтение». Он пропускает удалённые компьютеры, архивные, удалённые и пустые записи. У недоступных папок стоит `available:false`. Приоритет у проектов, заданных вручную. Если их нет, по умолчанию используется первая доступная папка Desktop.
+
+Команда `--list tasks` показывает задачи Desktop, а `--list sessions` включает также сессии ACP. Обе поддерживают `--cursor`. Для фильтрации укажите `_meta.zcode.source` со значением `desktop` или `acp`. Задачи без проекта видны только в общем списке.
+
+У задач Desktop стоит `_meta.zcode.resumable:false`. Продолжать их нужно в самом Desktop. Новые задачи ACP хранятся отдельно и не появляются в боковой панели Desktop.
+
 ## Local setup / Локальная настройка
 
 Set `ZCODE_NATIVE_USER_MCP=1` to include enabled user MCP servers from the selected profile's `.zcode/cli/config.json` alongside servers supplied by the ACP client. Client names take priority. With an empty client list, ZCode handles discovery itself.
