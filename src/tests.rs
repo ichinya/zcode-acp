@@ -455,7 +455,7 @@ fn credentials_match_node_encryption_and_scope() {
     let cipher = Aes256Gcm::new_from_slice(&Sha256::digest(b"fixture-secret")).unwrap();
     let iv = [7_u8; 12];
     let mut encrypted = cipher
-        .encrypt(Nonce::from_slice(&iv), b"fixture-jwt".as_ref())
+        .encrypt(&Nonce::from(iv), b"fixture-jwt".as_ref())
         .unwrap();
     let tag = encrypted.split_off(encrypted.len() - 16);
     let encoded = format!(

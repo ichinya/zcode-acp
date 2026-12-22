@@ -46,13 +46,14 @@ fn open(value: &str, key: &[u8; 32]) -> Result<String> {
     let iv = decode(fields[0])?;
     let tag = decode(fields[1])?;
     let mut bytes = decode(fields[2])?;
-    if iv.len() != 12 || tag.len() != 16 {
+    let nonce = Nonce::try_from(iv.as_slice()).map_err(|_| invalid())?;
+    if tag.len() != 16 {
         return Err(invalid());
     }
     bytes.extend(tag);
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| invalid())?;
     let plain = cipher
-        .decrypt(Nonce::from_slice(&iv), bytes.as_ref())
+        .decrypt(&nonce, bytes.as_ref())
         .map_err(|_| invalid())?;
     String::from_utf8(plain).map_err(|_| invalid())
 }
@@ -130,7 +131,8 @@ impl<'a> Reader<'a> {
                 "zcode-credential-fallback:{}:{}:{}",
                 platform(),
                 path_string(home()),
-                whoami::username()
+                // Preserve the v1 username fallback used by legacy profiles.
+                whoami::username().unwrap_or_else(|_| "unknown".to_owned())
             );
             let secret = self
                 .env
@@ -282,9 +284,7 @@ mod tests {
     fn seal(value: &str, source: &str, key: &[u8; 32]) -> String {
         let cipher = Aes256Gcm::new_from_slice(key).unwrap();
         let iv = [8_u8; 12];
-        let mut bytes = cipher
-            .encrypt(Nonce::from_slice(&iv), value.as_bytes())
-            .unwrap();
+        let mut bytes = cipher.encrypt(&Nonce::from(iv), value.as_bytes()).unwrap();
         let tag = bytes.split_off(bytes.len() - 16);
         format!(
             "enc:v2:{source}:{}:{}.{}.{}",
