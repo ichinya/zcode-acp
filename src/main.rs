@@ -3,6 +3,7 @@ mod agent;
 mod common;
 mod config;
 mod credentials;
+mod desktop;
 mod mcp;
 mod models;
 mod native;
@@ -53,7 +54,7 @@ async fn run(config: Config) -> Result<()> {
     match config.command.as_str() {
         "help" | "h" => {
             println!(
-                "zcode-acp {} (Rust)\n  zcode-acp                          ACP over stdin/stdout\n  zcode-acp serve [--listen 127.0.0.1:8080] [--workspace DIR] [--project ID=DIR]... [--tls-cert PEM --tls-key PEM]\n  zcode-acp connect --url wss://host:8080/ [--project ID] [--list projects|models|sessions] [--cursor TOKEN]\n  --token-file PATH                 serve/connect, or ZCODE_ACP_TOKEN (32+ characters)\n  zcode-acp --doctor                 account/model check, no generation\n  zcode-acp inventory --json         local installation check\n  zcode-acp account-scope --json     opaque account cache scope\n  zcode-acp usage --plan coding|start --json\n  zcode-acp runtime-info --json\n  --native-entry PATH               resources/glm/zcode.cjs (overrides ZCODE_NATIVE_ENTRY)\n  --node PATH                       explicit runtime override (or ZCODE_NODE)\n  default runtime                   bundled ZCode Electron, then node from PATH\n  --permission=accept-edits|full\n  --bb-permission=...                compatibility alias",
+                "zcode-acp {} (Rust)\n  zcode-acp                          ACP over stdin/stdout\n  zcode-acp serve [--listen 127.0.0.1:8080] [--workspace DIR] [--project ID=DIR]... [--desktop-projects] [--tls-cert PEM --tls-key PEM]\n  zcode-acp connect --url wss://host:8080/ [--project ID] [--list projects|models|sessions|tasks] [--cursor TOKEN]\n  --token-file PATH                 serve/connect, or ZCODE_ACP_TOKEN (32+ characters)\n  zcode-acp --doctor                 account/model check, no generation\n  zcode-acp inventory --json         local installation check\n  zcode-acp account-scope --json     opaque account cache scope\n  zcode-acp usage --plan coding|start --json\n  zcode-acp runtime-info --json\n  --native-entry PATH               resources/glm/zcode.cjs (overrides ZCODE_NATIVE_ENTRY)\n  --node PATH                       explicit runtime override (or ZCODE_NODE)\n  default runtime                   bundled ZCode Electron, then node from PATH\n  --permission=accept-edits|full\n  --bb-permission=...                compatibility alias",
                 env!("CARGO_PKG_VERSION")
             );
         }

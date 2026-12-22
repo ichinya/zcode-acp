@@ -6,6 +6,7 @@ use std::path::Path;
 pub struct Project {
     pub id: String,
     pub cwd: String,
+    pub desktop: Option<crate::desktop::DesktopProject>,
 }
 
 pub fn validate_id(id: &str) -> Result<()> {
@@ -40,6 +41,7 @@ pub fn configure(workspace: Option<&str>, entries: &[String]) -> Result<Vec<Proj
         projects.push(Project {
             id: id.to_owned(),
             cwd,
+            desktop: None,
         });
         Ok(())
     };
@@ -59,9 +61,18 @@ pub fn configure(workspace: Option<&str>, entries: &[String]) -> Result<Vec<Proj
 pub fn list_projects(projects: &[Project]) -> Value {
     let entries: Vec<_> = projects
         .iter()
-        .map(|p| json!({"projectId":p.id,"cwd":p.cwd}))
+        .map(|p| match &p.desktop{
+            Some(d)=>json!({"projectId":p.id,"cwd":p.cwd,"source":"desktop","name":d.name,"available":d.available}),
+            None=>json!({"projectId":p.id,"cwd":p.cwd})
+        })
         .collect();
-    json!({"defaultProjectId":projects[0].id,"projects":entries})
+    json!({"defaultProjectId":default_project(projects).map(|p|&p.id),"projects":entries})
+}
+
+fn default_project(projects: &[Project]) -> Option<&Project> {
+    projects
+        .iter()
+        .find(|p| p.desktop.as_ref().is_none_or(|d| d.available))
 }
 
 pub fn selected<'a>(projects: &'a [Project], params: &Value) -> Result<Option<&'a Project>> {
@@ -93,8 +104,13 @@ pub fn resolve<'a>(
             .find(|p| binding["cwd"] == p.cwd && selected.is_none_or(|s| s.id == p.id))
             .ok_or_else(unavailable)?
     } else {
-        selected.unwrap_or(&projects[0])
+        selected.or_else(||default_project(projects)).ok_or_else(|| Error::invalid("No available project. Open a local project in Desktop or configure --project ID=DIR."))?
     };
+    if project.desktop.as_ref().is_some_and(|d| !d.available) {
+        return Err(Error::invalid(
+            "Desktop project directory is unavailable. Check the folder on the server.",
+        ));
+    }
     // Don't follow a replacement symlink after startup.
     let path = Path::new(&project.cwd);
     if !path.is_dir()

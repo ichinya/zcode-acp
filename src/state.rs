@@ -1,7 +1,4 @@
-use crate::{
-    common::*,
-    projects::{self, Project},
-};
+use crate::{common::*, config::Config, desktop, projects};
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -66,9 +63,24 @@ pub fn binding(env: &Env, id: &str, remote: bool) -> Option<(Value, u64)> {
     Some((saved, time))
 }
 
-pub fn list_sessions(env: &Env, projects: &[Project], params: &Value) -> Result<Value> {
+pub fn list_sessions(config: &Config, params: &Value) -> Result<Value> {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    let project = projects::selected(projects, params)?;
+    let env = &config.env;
+    let projects = config.project_catalog()?;
+    let project = projects::selected(&projects, params)?;
+    let remote = config.command == "serve";
+    let desktop = config.network.desktop_projects;
+    let source = params
+        .pointer("/_meta/zcode/source")
+        .and_then(Value::as_str);
+    if source == Some("desktop") && !desktop {
+        return Err(Error::invalid(
+            "Desktop tasks require serve --desktop-projects",
+        ));
+    }
+    if !matches!(source, None | Some("desktop" | "acp")) {
+        return Err(Error::invalid("Expected session source acp or desktop"));
+    }
     let cwd = match params.get("cwd") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if Path::new(s).is_absolute() => Some(s),
@@ -81,47 +93,74 @@ pub fn list_sessions(env: &Env, projects: &[Project], params: &Value) -> Result<
                 .decode(s)
                 .ok()
                 .and_then(|b| serde_json::from_slice::<(u64, String)>(&b).ok())
-                .filter(|(_, id)| valid_id(id))
+                .filter(|(_, id)| valid_id(id) || (desktop && id.starts_with(desktop::PREFIX)))
                 .ok_or_else(|| Error::invalid("Invalid session cursor"))?;
             Some(pair)
         }
         _ => return Err(Error::invalid("Invalid session cursor")),
     };
-    let entries = match std::fs::read_dir(state_root(env)) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({"sessions":[]})),
-        Err(_) => return Err(Error::new("Cannot list ACP sessions")),
-    };
     const PAGE: usize = 50;
     let mut page = std::collections::BTreeMap::new();
-    for entry in entries.flatten() {
-        let Ok(id) = entry.file_name().into_string() else {
-            continue;
-        };
-        let Some((saved, time)) = binding(env, &id, !projects.is_empty()) else {
-            continue;
-        };
-        let path = text(&saved["cwd"]);
-        if cwd.is_some_and(|s| s != path) {
-            continue;
-        }
-        let mut info = json!({"sessionId":id,"cwd":path,"updatedAt":iso(time as f64)});
-        if !projects.is_empty() {
-            let Some(p) = projects
-                .iter()
-                .find(|p| p.cwd == path && project.is_none_or(|s| s.id == p.id))
-            else {
-                continue;
-            };
-            info["_meta"] = json!({"zcode":{"projectId":p.id}});
+    let mut add = |time: u64, id: String, info: Value| {
+        if cwd.is_some_and(|s| s != text(&info["cwd"])) {
+            return;
         }
         let key = (time, id);
         if cursor.as_ref().is_some_and(|c| &key >= c) {
-            continue;
+            return;
         }
         page.insert(key, info);
         if page.len() > PAGE + 1 {
             page.pop_first();
+        }
+    };
+    if desktop && source != Some("acp") {
+        let visible = project.map(std::slice::from_ref).unwrap_or(&projects);
+        desktop::tasks(
+            env,
+            visible,
+            project.is_none() && config.network.selected.is_none(),
+            &mut add,
+        )?;
+    }
+    if source != Some("desktop") {
+        let entries = match std::fs::read_dir(state_root(env)) {
+            Ok(e) => Some(e),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(Error::new("Cannot list ACP sessions")),
+        };
+        for entry in entries.into_iter().flatten().flatten() {
+            let Ok(id) = entry.file_name().into_string() else {
+                continue;
+            };
+            let Some((saved, time)) = binding(env, &id, remote) else {
+                continue;
+            };
+            let path = text(&saved["cwd"]);
+            let mut info = json!({"sessionId":id,"cwd":path,"updatedAt":iso(time as f64)});
+            if remote {
+                let Some(p) = projects
+                    .iter()
+                    .find(|p| p.cwd == path && project.is_none_or(|s| s.id == p.id))
+                else {
+                    continue;
+                };
+                info["_meta"] = json!({"zcode":{"projectId":p.id}});
+            }
+            if desktop {
+                if let Some(title) = saved["title"].as_str() {
+                    info["title"] = json!(title);
+                }
+                if let Some(model) = saved
+                    .pointer("/preferences/model/modelId")
+                    .and_then(Value::as_str)
+                {
+                    info["_meta"]["zcode"]["model"] = json!(model);
+                }
+                info["_meta"]["zcode"]["source"] = json!("acp");
+                info["_meta"]["zcode"]["resumable"] = json!(true);
+            }
+            add(time, id, info);
         }
     }
     let mut result = json!({});

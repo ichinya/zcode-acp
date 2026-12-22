@@ -91,7 +91,10 @@ fn discovery_paginates_and_excludes_invalid_or_private_bindings() {
             t.write(&format!("{dir}/remote.lock"), &Value::Null);
         }
     }
-    let page = |p: Value| crate::state::list_sessions(&env, &projects, &p);
+    let mut config = Config::parse(&[], env.clone()).unwrap();
+    config.network.projects = projects.clone();
+    config.command = "serve".into();
+    let page = |p: Value| crate::state::list_sessions(&config, &p);
     let first = page(json!({})).unwrap();
     assert_eq!(list(&first["sessions"]).len(), 50);
     assert!(!first.to_string().contains("never-list"));
@@ -101,8 +104,66 @@ fn discovery_paginates_and_excludes_invalid_or_private_bindings() {
     assert!(!list(&first["sessions"]).contains(&next["sessions"][0]));
     assert!(page(json!({"cwd":"../bad"})).is_err());
     assert!(page(json!({"cursor":"not-a-real-cursor"})).is_err());
-    let local = crate::state::list_sessions(&env, &[], &json!({"cwd":path})).unwrap();
+    let local =
+        crate::state::list_sessions(&Config::parse(&[], env).unwrap(), &json!({"cwd":path}))
+            .unwrap();
     assert_eq!(list(&local["sessions"]).len(), 1);
+}
+
+#[test]
+fn desktop_catalog_is_opt_in_paginated_and_never_creates_a_profile() {
+    let t = Temp::new();
+    let mut env = t.env();
+    env.insert("ZCODE_ACP_TOKEN".into(), "a".repeat(48));
+    let server = |argv: &[&str]| Config::parse(&args(argv), env.clone());
+    let index = t.0.join("v2/tasks-index.sqlite");
+    assert!(server(&["serve", "--desktop-projects"]).is_err());
+    assert!(!index.exists());
+    assert!(server(&["--desktop-projects"]).is_err());
+    assert!(server(&["connect", "--url", "ws://localhost", "--desktop-projects"]).is_err());
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&index).unwrap();
+    db.execute_batch("PRAGMA journal_mode=WAL;
+        CREATE TABLE projects(project_id TEXT, host_id TEXT, deleted INTEGER, name TEXT, position INTEGER, pinned INTEGER);
+        CREATE TABLE project_roots(project_id TEXT, root_path TEXT, is_primary INTEGER);
+        INSERT INTO projects VALUES('one','local',0,'Test',1,0);
+        CREATE TABLE tasks(task_id TEXT,workspace_key TEXT,project_id TEXT,workspace_path TEXT,host_id TEXT,deleted INTEGER,archived INTEGER,cli_deleted INTEGER,
+            created_at INTEGER,updated_at INTEGER,cli_updated_at INTEGER,title TEXT,cli_title TEXT,task_status TEXT,cli_last_outcome TEXT,model TEXT);
+        WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<51)
+        INSERT INTO tasks SELECT 'same-id',printf('workspace-%d',i),'one',NULL,'local',0,0,NULL,1,1,NULL,NULL,'Title',NULL,'completed','test' FROM seq;").unwrap();
+    let dir = path_string(&t.0);
+    db.execute("INSERT INTO project_roots VALUES('one',?1,1)", [&dir])
+        .unwrap();
+    drop(db);
+    let unchanged = std::fs::read(&index).unwrap();
+    let regular = server(&["serve", "--workspace", &dir]).unwrap();
+    let tasks =
+        |config: &Config, params: Value| crate::state::list_sessions(config, &params).unwrap();
+    assert!(list(&tasks(&regular, json!({}))["sessions"]).is_empty());
+    assert!(
+        crate::state::list_sessions(&regular, &json!({"_meta":{"zcode":{"source":"desktop"}}}))
+            .is_err()
+    );
+    let desktop = server(&[
+        "serve",
+        "--desktop-projects",
+        "--project",
+        &format!("alias={dir}"),
+    ])
+    .unwrap();
+    let catalog = desktop.project_catalog().unwrap();
+    assert_eq!(catalog.len(), 1);
+    assert_eq!(catalog[0].id, "alias");
+    let page = tasks(&desktop, json!({"projectId":"alias"}));
+    assert_eq!(list(&page["sessions"]).len(), 50);
+    let last = tasks(&desktop, json!({"cursor":page["nextCursor"]}));
+    assert_eq!(list(&last["sessions"]).len(), 1);
+    assert_eq!(last["sessions"][0]["title"], "Title");
+    assert_eq!(last["sessions"][0]["_meta"]["zcode"]["status"], "completed");
+    assert!(!list(&page["sessions"]).contains(&last["sessions"][0]));
+    assert!(!index.with_extension("sqlite-wal").exists());
+    assert!(!index.with_extension("sqlite-shm").exists());
+    assert_eq!(unchanged, std::fs::read(index).unwrap());
 }
 
 fn runtime_bundle(t: &Temp, os: &str, mac_name: &str) -> (PathBuf, PathBuf) {

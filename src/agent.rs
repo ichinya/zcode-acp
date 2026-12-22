@@ -126,7 +126,7 @@ impl Agent {
                     "loadSession":true,"sessionCapabilities":{"list":{}},
                     "promptCapabilities":{"image":false,"audio":false,"embeddedContext":true},
                     "mcpCapabilities":{"http":!remote,"sse":!remote},
-                    "_meta":{"zcode":{"modelList":true,"projectList":remote,"projectSelection":remote,
+                    "_meta":{"zcode":{"modelList":true,"projectList":remote,"projectSelection":remote,"desktopProjects":self.config.network.desktop_projects,"desktopResume":false,
                         "methods":if remote{json!(["model/list","project/list"])}else{json!(["model/list"])}
                     }}
                 },"authMethods":[]
@@ -139,16 +139,18 @@ impl Agent {
             "session/list" => {
                 let config = self.config.clone();
                 return tokio::task::spawn_blocking(move || {
-                    crate::state::list_sessions(&config.env, &config.network.projects, &p)
+                    crate::state::list_sessions(&config, &p)
                 })
                 .await
                 .map_err(|_| Error::new("Session listing failed"))?;
             }
             "project/list" | "_zcode/project/list" if self.config.command == "serve" => {
-                return Ok(projects::list_projects(&self.config.network.projects));
+                return Ok(projects::list_projects(
+                    &self.config.current_projects().await?,
+                ));
             }
             "model/list" | "_zcode/model/list" => {
-                projects::selected(&self.config.network.projects, &p)?;
+                projects::selected(&self.config.current_projects().await?, &p)?;
                 return models::discover(&self.config.env).await;
             }
             _ => {}
@@ -197,8 +199,13 @@ impl Agent {
             if !p.is_object() {
                 return Err(Error::invalid("Expected session parameters"));
             }
-            let project =
-                projects::resolve(&self.config.network.projects, &p, resume, &self.config.env)?;
+            if resume && text(&p["sessionId"]).starts_with(crate::desktop::PREFIX) {
+                return Err(Error::invalid(
+                    "Desktop tasks are read-only. Continue in ZCode Desktop or create a new ACP session in the project.",
+                ));
+            }
+            let projects = self.config.current_projects().await?;
+            let project = projects::resolve(&projects, &p, resume, &self.config.env)?;
             p["cwd"] = json!(project.cwd);
             p["mcpServers"] = json!([]);
         }
@@ -348,7 +355,17 @@ impl Agent {
             };
             if let Some(model)=current{s.accept(s.native.request("session/setModel",json!({"sessionId":id,"model":models::selection(&model)})).await?).await?;}
             let unsafe_mode=self.restricted()&&s.snapshot.lock().await["settings"]["mode"]["current"]=="yolo";if unsafe_mode{s.accept(s.native.request("session/setMode",json!({"sessionId":id,"mode":"edit"})).await?).await?;}
-            {let snapshot=s.snapshot.lock().await;let mut state=s.state.lock().await;state.save(json!({"ready":true}))?;state.preferences(&snapshot)?;}
+            {
+                let snapshot=s.snapshot.lock().await;
+                let mut state=s.state.lock().await;
+                let mut patch=json!({"ready":true});
+                if !resume && self.config.network.desktop_projects
+                    && let Some(title)=p.pointer("/_meta/zcode/title").and_then(Value::as_str).map(str::trim).filter(|s|!s.is_empty()){
+                    patch["title"]=json!(title.chars().take(512).collect::<String>());
+                }
+                state.save(patch)?;
+                state.preferences(&snapshot)?;
+            }
             if self.closed.load(Ordering::Acquire){return Err(Error::new("Agent is closed"));}self.sessions.lock().await.insert(id.into(),s.clone());
             let subscribed=s.native.request("session/subscribe",json!({"sessionId":id,"deliveryKind":"desktop-continuous","includeSnapshot":false})).await?;s.seq.store(subscribed["eventSeq"].as_u64().unwrap_or(0),Ordering::Release);
             if resume{let snapshot=s.snapshot.lock().await;for m in list(&snapshot["messages"]){if m["info"]["role"]!="user"&&m["info"]["role"]!="assistant"{continue;}for part in list(&m["parts"]){if part["type"]=="text"||part["type"]=="reasoning"{let kind=if part["type"]=="reasoning"{"agent_thought_chunk"}else if m["info"]["role"]=="user"{"user_message_chunk"}else{"agent_message_chunk"};self.update(id,json!({"sessionUpdate":kind,"content":{"type":"text","text":part["text"]}})).await;}}}}

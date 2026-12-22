@@ -39,8 +39,10 @@ const MAX_CLIENTS: usize = 32;
 pub struct Options {
     pub listen: Option<String>,
     pub workspace: Option<String>,
+    pub desktop_projects: bool,
     pub projects: Vec<crate::projects::Project>,
     pub selected: Option<String>,
+    pub pinned_cwd: Option<String>,
     pub listing: Option<String>,
     pub cursor: Option<String>,
     pub cert: Option<String>,
@@ -51,19 +53,22 @@ pub struct Options {
 }
 impl Options {
     pub fn validate(&self, command: &str) -> Result<()> {
+        if self.desktop_projects && command != "serve" {
+            return Err(Error::invalid("--desktop-projects requires serve"));
+        }
         if self.listing.is_some()
             && (command != "connect"
                 || !matches!(
                     self.listing.as_deref(),
-                    Some("projects" | "sessions" | "models")
+                    Some("projects" | "sessions" | "models" | "tasks")
                 ))
         {
             return Err(Error::invalid(
-                "Use connect --list projects|sessions|models",
+                "Use connect --list projects|sessions|models|tasks",
             ));
         }
-        if self.cursor.is_some() && self.listing.as_deref() != Some("sessions") {
-            return Err(Error::invalid("--cursor requires --list sessions"));
+        if self.cursor.is_some() && !matches!(self.listing.as_deref(), Some("sessions" | "tasks")) {
+            return Err(Error::invalid("--cursor requires --list sessions or tasks"));
         }
         if command != "serve"
             && (self.listen.is_some()
@@ -246,10 +251,13 @@ pub async fn connect(config: Config) -> Result<()> {
         let method = match listing.as_str() {
             "projects" => "project/list",
             "models" => "model/list",
-            "sessions" => "session/list",
+            "sessions" | "tasks" => "session/list",
             _ => unreachable!(),
         };
         let mut params = json!({});
+        if listing == "tasks" {
+            params["_meta"] = json!({"zcode":{"source":"desktop"}});
+        }
         if let Some(cursor) = config.network.cursor {
             params["cursor"] = json!(cursor);
         }
@@ -262,6 +270,11 @@ pub async fn connect(config: Config) -> Result<()> {
             )
             .await?;
             let capabilities = &init["agentCapabilities"];
+            if listing == "tasks" && capabilities["_meta"]["zcode"]["desktopProjects"] != true {
+                return Err(Error::new(
+                    "Desktop tasks require zcode-acp 0.4.2+ and serve --desktop-projects.",
+                ));
+            }
             let supported = match method {
                 "session/list" => capabilities["sessionCapabilities"]["list"].is_object(),
                 "project/list" => capabilities["_meta"]["zcode"]["projectList"] == true,
@@ -386,15 +399,14 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(denied);
         }
         if let Some(header) = req.headers().get("x-zcode-project") {
-            config
-                .network
-                .projects
-                .retain(|p| Some(p.id.as_str()) == header.to_str().ok());
-            if config.network.projects.is_empty() {
+            config.network.selected = Some(header.to_str().unwrap_or_default().to_owned());
+            // Only consult the local index after authenticating the connection.
+            let Ok(projects) = tokio::task::block_in_place(|| config.project_catalog()) else {
                 let mut missing = ErrorResponse::new(None);
                 *missing.status_mut() = StatusCode::NOT_FOUND;
                 return Err(missing);
-            }
+            };
+            config.network.pinned_cwd = Some(projects[0].cwd.clone());
             res.headers_mut().insert("x-zcode-project", header.clone());
         }
         full = req
