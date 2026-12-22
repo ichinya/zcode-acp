@@ -45,7 +45,8 @@ async function remoteServer(t, mode, permissions = []) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ZCODE_|TOKEN|SECRET|API_KEY|CREDENTIAL/.test(k)));
   Object.assign(env, {ZCODE_NODE:process.execPath, ZCODE_NATIVE_ENTRY:fixture, ZCODE_ACP_TOKEN:token,
     ZCODE_DATA_BASE_DIR:root, ZCODE_ACP_STATE_DIR:path.join(root, "state"), FAKE_NATIVE_MODE:mode});
-  const child = spawn(binary, ["serve","--listen","127.0.0.1:0","--workspace",root,...permissions],
+  const projects = typeof permissions === "function" ? permissions(root) : ["--workspace",root,...permissions];
+  const child = spawn(binary, ["serve","--listen","127.0.0.1:0",...projects],
     {env, stdio:["ignore","ignore","pipe"],windowsHide:true});
   const exit = once(child, "close");
   t.after(async () => {
@@ -57,9 +58,73 @@ async function remoteServer(t, mode, permissions = []) {
   const [line] = await Promise.race([once(lines,"line"), exit.then(()=>{throw Error("Server failed to start")})]);
   assert.match(line,/^Remote ACP listening on ws:\/\/127\.0\.0\.1:\d+$/);
   const url=line.split(" ").at(-1);
-  const client = (permission="accept-edits") => start(t,"exit",{},permission,["connect","--url",url,"--token-file",file]);
+  const client = (permission="accept-edits",project) => start(t,"exit",{},permission,["connect","--url",url,"--token-file",file,...(project?["--project",project]:[])]);
   return {client,root,url,token};
 }
+
+test("Remote discovery reads only configured projects, active models and their saved sessions", {timeout:45000}, async t=>{
+  const {client,root,url,token}=await remoteServer(t,"normal",dir=>{
+    const args=[];
+    for (const id of ["web","api"]) {
+      const cwd=path.join(dir, id+" folder");
+      fs.mkdirSync(cwd);
+      args.push("--project",id+"="+cwd);
+    }
+    return args;
+  });
+  const a=client();
+  const init=await a.request("initialize");
+  assert.deepEqual(init.agentCapabilities.sessionCapabilities.list,{});
+  assert.equal(init.agentCapabilities._meta.zcode.projectSelection,true);
+  const projects=await a.request("project/list");
+  assert.equal(projects.defaultProjectId,"web");
+  assert.deepEqual(projects.projects.map(p=>p.projectId),["web","api"]);
+  assert.deepEqual((await a.request("session/list")).sessions,[]);
+  const dir=path.join(root,".zcode","v2");
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,"provider_config.json"),JSON.stringify({config:{
+    providerConfigRules:{providerRules:[
+      {providerId:"fake",providerName:"Fixture",config:{personalModelIds:["offline","hidden","offline"],access:{type:"api-key",apiKey:"private-fixture"}}},
+      {providerId:"account:zai-start-plan",config:{personalModelIds:["expired"]}}
+    ]},
+    modelConfigRules:{providerModelRules:[{providerId:"fake",modelId:"hidden",config:{enabled:false}}]}
+  }}));
+  const discover=(kind,...extra)=>JSON.parse(execFileSync(binary,["connect","--url",url,"--list",kind,"--json",...extra],{
+    stdio:"pipe",timeout:5000,env:{...process.env,ZCODE_ACP_TOKEN:token}
+  }));
+  assert.deepEqual(discover("projects"),projects);
+  const result=await a.request("model/list");
+  assert.deepEqual(discover("models"),result);
+  assert.deepEqual(result.models.map(m=>m.name),["Fixture / offline"]);
+  assert.doesNotMatch(JSON.stringify(result),/private-fixture/);
+  assert.equal(fs.existsSync(path.join(root,"state")),false);
+  await assert.rejects(a.request("session/new",{projectId:"../outside"}),/Unknown project/);
+  assert.throws(()=>execFileSync(binary,["connect","--url",url,"--project","missing"],{
+    stdio:"pipe",timeout:5000,env:{...process.env,ZCODE_ACP_TOKEN:token}
+  }),/Remote project not found/);
+  const s=await a.request("session/new",{projectId:"api",cwd:"/untrusted",mcpServers:[]});
+  assert.equal(s.models.availableModels[0].modelId,result.models[0].modelId);
+  await a.request("session/close",{sessionId:s.sessionId});
+  const [row]=(await a.request("session/list",{projectId:"api"})).sessions;
+  assert.equal(row.sessionId,s.sessionId);
+  assert.deepEqual(discover("sessions","--project","api").sessions,[row]);
+  assert.equal(row.cwd,projects.projects[1].cwd);
+  assert.equal(row._meta.zcode.projectId,"api");
+  assert.ok(Number.isFinite(Date.parse(row.updatedAt)));
+  assert.deepEqual((await a.request("session/list",{cwd:projects.projects[0].cwd})).sessions,[]);
+  await assert.rejects(a.request("session/load",{sessionId:s.sessionId,projectId:"web"}),/unavailable/);
+  await a.request("session/load",{sessionId:s.sessionId});
+  await a.request("session/close",{sessionId:s.sessionId});
+  const b=client("accept-edits","web");
+  assert.deepEqual((await b.request("project/list")).projects,[projects.projects[0]]);
+  assert.deepEqual((await b.request("session/list")).sessions,[]);
+  await assert.rejects(b.request("session/load",{sessionId:s.sessionId}),/unavailable/);
+  await assert.rejects(b.request("session/new",{projectId:"api"}),/Unknown project/);
+  const w=await open(b);
+  assert.equal((await b.request("session/list")).sessions[0].cwd,projects.projects[0].cwd);
+  await b.request("session/close",{sessionId:w.sessionId});
+  await b.close(); await a.close();
+});
 
 test("Remote ACP enforces auth, TLS policy and server permissions", {timeout:30000}, async t=>{
   const {client,url,token}=await remoteServer(t,"permission");

@@ -42,6 +42,38 @@ Only trusted operators should have this token. Commands run on the server under 
 
 Владелец токена может выполнять команды от имени серверного пользователя. Сервер задаёт начальную папку без изоляции файловой системы. Для полного доступа обе стороны должны указать `--permission=full`. Клиентские MCP и ссылки на локальные файлы недоступны. После обрыва запустите клиент заново и вызовите `session/load` с сохранённым ID. Последний запрос мог выполниться, поэтому адаптер его автоматически не повторяет.
 
+### Discovery and projects / Списки и проекты · 0.4.1+
+
+On the server, register existing directories. The first is the default unless you also set `--workspace` (ID `default`). On the client, use `connect --project api` to pin the connection. A shared token grants access to **all** configured projects. Pinning prevents accidental changes of directory and does not provide isolation.
+
+На сервере укажите существующие папки. По умолчанию открывается первая, при наличии `--workspace` приоритет у неё (ID `default`). На клиенте укажите `connect --project api`, чтобы закрепить проект за подключением. Общий токен даёт доступ ко **всем** проектам. Закрепление защищает от случайного выбора другой папки и не обеспечивает изоляцию.
+
+```sh
+zcode-acp serve --project web=/srv/web --project api=/srv/api
+```
+
+Client commands print JSON and exit. Команды клиента выводят JSON и завершаются.
+
+```sh
+zcode-acp connect --url ws://127.0.0.1:8080/ --list projects
+zcode-acp connect --url ws://127.0.0.1:8080/ --list models
+zcode-acp connect --url ws://127.0.0.1:8080/ --project api --list sessions
+```
+
+For the next page, pass `--cursor VALUE` using the previous `nextCursor`. Для следующей страницы передайте значение `nextCursor` через `--cursor`.
+
+| JSON-RPC | Parameters and result / Параметры и результат |
+| --- | --- |
+| `initialize` | `agentCapabilities.sessionCapabilities.list` and `agentCapabilities._meta.zcode` |
+| [`session/list`](https://agentclientprotocol.com/protocol/v1/session-list) | Optional `cwd`, `cursor`, remote `projectId`. Up to 50 saved adapter sessions per page, newest first. До 50 сохранённых сессий адаптера, сначала последние. Returns `{sessions: [{sessionId, cwd, updatedAt}], nextCursor?}`. |
+| `project/list` (`_zcode/project/list`) | Remote only / Только на сервере. `{defaultProjectId, projects: [{projectId, cwd}]}` |
+| `model/list` (`_zcode/model/list`) | `{models: [{modelId, name, description}]}` without opening a session / без создания чата. |
+| `session/new`, `session/load` | Remote project selection / Выбор проекта на сервере — `"_meta":{"zcode":{"projectId":"api"}}` or `"projectId":"api"`. |
+
+Remote discovery only lists remote sessions in configured directories. Local stdio lists local sessions. A server ignores the client's working directory for new sessions and resumes saved sessions in their original project.
+
+Сервер показывает только удалённые сессии из настроенных папок. Локальный адаптер показывает локальные сессии. Сервер игнорирует путь с компьютера клиента при создании чата и восстанавливает сохранённые сессии в исходном проекте.
+
 ## Local setup / Локальная настройка
 
 Set `ZCODE_NATIVE_USER_MCP=1` to include enabled user MCP servers from the selected profile's `.zcode/cli/config.json` alongside servers supplied by the ACP client. Client names take priority. With an empty client list, ZCode handles discovery itself.

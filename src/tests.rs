@@ -45,6 +45,66 @@ impl Drop for Temp {
 fn args(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
+#[test]
+fn discovery_checks_project_ids_paths_and_cli_scope() {
+    let t = Temp::new();
+    let dir = path_string(&t.0);
+    for id in ["", "a/b", "abc def", "..", "a=b"] {
+        assert!(crate::projects::validate_id(id).is_err());
+    }
+    assert!(crate::projects::configure(Some(&dir), &[format!("web={dir}")]).is_err());
+    assert!(
+        crate::projects::configure(None, &["api=not-a-real-dir-for-this-test".into()]).is_err()
+    );
+    assert!(
+        crate::projects::configure(None, &[format!("web={dir}"), format!("web={dir}")]).is_err()
+    );
+    for argv in [
+        vec!["--project", "foo"],
+        vec!["--list", "models"],
+        vec!["--cursor", "bad"],
+        vec!["serve", "--list", "models"],
+    ] {
+        assert!(Config::parse(&args(&argv), t.env()).is_err());
+    }
+}
+
+#[test]
+fn discovery_paginates_and_excludes_invalid_or_private_bindings() {
+    let t = Temp::new();
+    let projects = crate::projects::configure(Some(&path_string(&t.0)), &[]).unwrap();
+    let path = &projects[0].cwd;
+    let env = t.env();
+    for i in 0..56 {
+        let id = format!("bb-native-{}", uuid::Uuid::new_v4());
+        let dir = format!("state/{id}");
+        let mut b = json!({"version":1,"id":id,"cwd":path,"ready":true,"preferences":{"secret":"never-list"}});
+        match i {
+            51 => b["ready"] = json!(false),
+            52 => b["id"] = json!("mismatch"),
+            53 => b["cwd"] = json!(path_string(t.0.join("other"))),
+            54 => b = Value::Null,
+            _ => {}
+        }
+        t.write(&format!("{dir}/binding.json"), &b);
+        if i != 55 {
+            t.write(&format!("{dir}/remote.lock"), &Value::Null);
+        }
+    }
+    let page = |p: Value| crate::state::list_sessions(&env, &projects, &p);
+    let first = page(json!({})).unwrap();
+    assert_eq!(list(&first["sessions"]).len(), 50);
+    assert!(!first.to_string().contains("never-list"));
+    let next = page(json!({"cursor":first["nextCursor"]})).unwrap();
+    assert_eq!(list(&next["sessions"]).len(), 1);
+    assert!(next.get("nextCursor").is_none());
+    assert!(!list(&first["sessions"]).contains(&next["sessions"][0]));
+    assert!(page(json!({"cwd":"../bad"})).is_err());
+    assert!(page(json!({"cursor":"not-a-real-cursor"})).is_err());
+    let local = crate::state::list_sessions(&env, &[], &json!({"cwd":path})).unwrap();
+    assert_eq!(list(&local["sessions"]).len(), 1);
+}
+
 fn runtime_bundle(t: &Temp, os: &str, mac_name: &str) -> (PathBuf, PathBuf) {
     let prefix = if os == "darwin" {
         "Z Code.app/Contents"

@@ -20,6 +20,7 @@ impl Config {
         let mut network = crate::remote::Options::default();
         let mut permission = None;
         let mut bb = None;
+        let mut projects = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut i = 0;
         while i < args.len() {
@@ -57,6 +58,9 @@ impl Config {
             if ![
                 "--listen",
                 "--workspace",
+                "--project",
+                "--list",
+                "--cursor",
                 "--tls-cert",
                 "--tls-key",
                 "--url",
@@ -71,7 +75,7 @@ impl Config {
             {
                 return Err(Error::invalid(format!("Unknown argument: {flag}")));
             }
-            if !seen.insert(flag.to_string()) {
+            if flag != "--project" && !seen.insert(flag.to_string()) {
                 return Err(Error::invalid(format!("Duplicate option: {flag}")));
             }
             let value = if let Some(v) = inline {
@@ -95,6 +99,9 @@ impl Config {
                 }
                 "--listen" => network.listen = Some(value),
                 "--workspace" => network.workspace = Some(value),
+                "--project" => projects.push(value),
+                "--list" => network.listing = Some(value),
+                "--cursor" => network.cursor = Some(value),
                 "--tls-cert" => network.cert = Some(value),
                 "--tls-key" => network.key = Some(value),
                 "--url" => network.url = Some(value),
@@ -117,6 +124,22 @@ impl Config {
             return Err(Error::invalid("usage requires --plan coding|start"));
         }
         network.validate(&command)?;
+        match command.as_str() {
+            "serve" => {
+                network.projects =
+                    crate::projects::configure(network.workspace.as_deref(), &projects)?
+            }
+            "connect" if projects.len() == 1 => {
+                crate::projects::validate_id(&projects[0])?;
+                network.selected = projects.pop();
+            }
+            _ if !projects.is_empty() => {
+                return Err(Error::invalid(
+                    "Use serve --project ID=DIR or connect --project ID",
+                ));
+            }
+            _ => {}
+        }
         let token = env.remove("ZCODE_ACP_TOKEN");
         if matches!(command.as_str(), "serve" | "connect") {
             network.load_token(token)?;

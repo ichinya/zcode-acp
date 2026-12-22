@@ -1,6 +1,96 @@
 use crate::common::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
+/// Read the same account overlay and personal provider configuration used by
+/// the CLI, without starting a native app-server or creating a chat.
+pub async fn discover(env: &Env) -> Result<Value> {
+    use crate::config::{find_entry, native_env};
+    let entry = find_entry(env)?;
+    let env = native_env(&entry, env);
+    let mut account = crate::account::Account::new(env)?;
+    let overlay = account.initialize().await?.unwrap_or(Value::Null);
+    let config = |key: &str| -> Result<Value> {
+        match account.env.get(key) {
+            Some(file) if std::path::Path::new(file).exists() => read_json(file),
+            _ => Ok(Value::Null),
+        }
+    };
+    let builtin = config("ZCODE_BUILTIN_PROVIDER_CONFIG_FILE")?;
+    let personal = config("ZCODE_PERSONAL_PROVIDER_CONFIG_FILE")?;
+    let available = configured_models(&overlay, &builtin["config"], &personal["config"]);
+    if available.is_empty()
+        && let Some(err) = account.login_error
+    {
+        return Err(err);
+    }
+    let (models, _) = catalog(&available);
+    Ok(json!({"models":models}))
+}
+
+fn configured_models(overlay: &Value, builtin: &Value, personal: &Value) -> Vec<Value> {
+    let mut entries = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut providers: Vec<_> = list(&personal["providerConfigRules"]["providerRules"])
+        .iter()
+        .collect();
+    let order = list(&personal["providerOrder"]);
+    providers.sort_by_key(|r| {
+        order
+            .iter()
+            .position(|id| id == &r["providerId"])
+            .unwrap_or(usize::MAX)
+    });
+    let mut add = |provider: &str, label: &str, ids: &[Value]| {
+        for id in ids {
+            let Some(name) = id.as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let enabled = [
+                (&personal["modelConfigRules"], "providerModelRules"),
+                (&personal["modelConfigRules"], "manualProviderModelRules"),
+                (&builtin["modelConfigRules"], "builtinProviderModelRules"),
+            ]
+            .into_iter()
+            .find_map(|(rules, key)| {
+                list(&rules[key])
+                    .iter()
+                    .rev()
+                    .filter(|rule| rule["providerId"] == provider && rule["modelId"] == name)
+                    .find_map(|rule| rule["config"]["enabled"].as_bool())
+            })
+            .unwrap_or(true);
+            if enabled && seen.insert((provider.to_owned(), name.to_owned())) {
+                entries.push(
+                    json!({"ref":{"providerId":provider,"modelId":name},"providerLabel":label}),
+                );
+            }
+        }
+    };
+    // Only the verified overlay grants account models. In particular a saved
+    // personalModelIds entry must never reactivate a depleted Start Plan.
+    if let Some(plans) = overlay["providers"].as_object() {
+        for (provider, plan) in plans {
+            add(provider, "", list(&plan["builtinModelIds"]));
+        }
+    }
+    for rule in providers {
+        let provider = text(&rule["providerId"]);
+        let config = &rule["config"];
+        if provider.is_empty() || config["enabled"] == false {
+            continue;
+        }
+        if provider.starts_with("account:")
+            && (!provider.ends_with("-individual-coding-plan")
+                || overlay["providers"][provider].is_null())
+        {
+            continue;
+        }
+        let label = text(&rule["providerName"]);
+        add(provider, label, list(&config["personalModelIds"]));
+    }
+    entries
+}
+
 pub fn model_id(r: &Value) -> String {
     URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({"providerId":r["providerId"],"modelId":r["modelId"]})).unwrap(),

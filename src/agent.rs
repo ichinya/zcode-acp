@@ -4,6 +4,7 @@ use crate::{
     config::Config,
     models,
     native::Native,
+    projects,
     rpc::{Event, Peer},
     state::{State, valid_id},
 };
@@ -117,12 +118,40 @@ impl Agent {
     }
     pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> Result<Value> {
         if method == "initialize" {
-            return Ok(
-                json!({"protocolVersion":1,"agentInfo":{"name":"zcode-cli-acp","title":"ZCode CLI (ACP)","version":env!("CARGO_PKG_VERSION")},"agentCapabilities":{"loadSession":true,"promptCapabilities":{"image":false,"audio":false,"embeddedContext":true},"mcpCapabilities":{"http":self.config.command!="serve","sse":self.config.command!="serve"}},"authMethods":[]}),
-            );
+            let remote = self.config.command == "serve";
+            return Ok(json!({
+                "protocolVersion":1,
+                "agentInfo":{"name":"zcode-cli-acp","title":"ZCode CLI (ACP)","version":env!("CARGO_PKG_VERSION")},
+                "agentCapabilities":{
+                    "loadSession":true,"sessionCapabilities":{"list":{}},
+                    "promptCapabilities":{"image":false,"audio":false,"embeddedContext":true},
+                    "mcpCapabilities":{"http":!remote,"sse":!remote},
+                    "_meta":{"zcode":{"modelList":true,"projectList":remote,"projectSelection":remote,
+                        "methods":if remote{json!(["model/list","project/list"])}else{json!(["model/list"])}
+                    }}
+                },"authMethods":[]
+            }));
         }
         if self.closed.load(Ordering::Acquire) {
             return Err(Error::new("Agent is closed"));
+        }
+        match method {
+            "session/list" => {
+                let config = self.config.clone();
+                return tokio::task::spawn_blocking(move || {
+                    crate::state::list_sessions(&config.env, &config.network.projects, &p)
+                })
+                .await
+                .map_err(|_| Error::new("Session listing failed"))?;
+            }
+            "project/list" | "_zcode/project/list" if self.config.command == "serve" => {
+                return Ok(projects::list_projects(&self.config.network.projects));
+            }
+            "model/list" | "_zcode/model/list" => {
+                projects::selected(&self.config.network.projects, &p)?;
+                return models::discover(&self.config.env).await;
+            }
+            _ => {}
         }
         if method == "session/new" || method == "session/load" {
             return self.open(p, method == "session/load").await;
@@ -168,7 +197,9 @@ impl Agent {
             if !p.is_object() {
                 return Err(Error::invalid("Expected session parameters"));
             }
-            p["cwd"] = json!(self.config.network.workspace);
+            let project =
+                projects::resolve(&self.config.network.projects, &p, resume, &self.config.env)?;
+            p["cwd"] = json!(project.cwd);
             p["mcpServers"] = json!([]);
         }
         let cwd = PathBuf::from(

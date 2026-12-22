@@ -38,6 +38,10 @@ const MAX_CLIENTS: usize = 32;
 pub struct Options {
     pub listen: Option<String>,
     pub workspace: Option<String>,
+    pub projects: Vec<crate::projects::Project>,
+    pub selected: Option<String>,
+    pub listing: Option<String>,
+    pub cursor: Option<String>,
     pub cert: Option<String>,
     pub key: Option<String>,
     pub url: Option<String>,
@@ -46,6 +50,20 @@ pub struct Options {
 }
 impl Options {
     pub fn validate(&self, command: &str) -> Result<()> {
+        if self.listing.is_some()
+            && (command != "connect"
+                || !matches!(
+                    self.listing.as_deref(),
+                    Some("projects" | "sessions" | "models")
+                ))
+        {
+            return Err(Error::invalid(
+                "Use connect --list projects|sessions|models",
+            ));
+        }
+        if self.cursor.is_some() && self.listing.as_deref() != Some("sessions") {
+            return Err(Error::invalid("--cursor requires --list sessions"));
+        }
         if command != "serve"
             && (self.listen.is_some()
                 || self.workspace.is_some()
@@ -173,29 +191,125 @@ pub async fn connect(config: Config) -> Result<()> {
             .map_err(|_| Error::invalid("Invalid remote token"))?;
         bearer.set_sensitive(true);
         request.headers_mut().insert("authorization", bearer);
+        if let Some(id) = &config.network.selected {
+            request.headers_mut().insert(
+                "x-zcode-project",
+                HeaderValue::from_str(id).map_err(|_| Error::invalid("Invalid project ID"))?,
+            );
+        }
         if config.permission.as_deref() == Some("full") {
             request
                 .headers_mut()
                 .insert("x-zcode-permission", HeaderValue::from_static("full"));
         }
-        client_async_tls_with_config(request, tcp, Some(limits()), None)
+        let (socket, response) = client_async_tls_with_config(request, tcp, Some(limits()), None)
             .await
-            .map(|p| p.0)
             .map_err(|e| match e {
                 tokio_tungstenite::tungstenite::Error::Http(r)
                     if r.status() == StatusCode::UNAUTHORIZED =>
                 {
                     Error::new("Remote ACP authentication failed. Check the token.")
                 }
+                tokio_tungstenite::tungstenite::Error::Http(r)
+                    if r.status() == StatusCode::NOT_FOUND =>
+                {
+                    Error::new("Remote project not found. Check the server URL and project ID.")
+                }
                 _ => Error::new("Remote ACP handshake failed. Check the URL and TLS certificate."),
-            })
+            })?;
+        if let Some(id) = &config.network.selected
+            && response
+                .headers()
+                .get("x-zcode-project")
+                .and_then(|v| v.to_str().ok())
+                != Some(id.as_str())
+        {
+            return Err(Error::new(
+                "Server did not confirm the project. Upgrade zcode-acp to 0.4.1 or later.",
+            ));
+        }
+        Ok(socket)
     })
     .await
     .map_err(|_| Error::new("Remote ACP connection timed out"))??;
+    if let Some(listing) = config.network.listing {
+        let mut socket = socket;
+        let method = match listing.as_str() {
+            "projects" => "project/list",
+            "models" => "model/list",
+            "sessions" => "session/list",
+            _ => unreachable!(),
+        };
+        let mut params = json!({});
+        if let Some(cursor) = config.network.cursor {
+            params["cursor"] = json!(cursor);
+        }
+        let result = timeout(Duration::from_secs(60), async {
+            let init = query(
+                &mut socket,
+                1,
+                "initialize",
+                json!({"protocolVersion":1,"clientCapabilities":{}}),
+            )
+            .await?;
+            let capabilities = &init["agentCapabilities"];
+            let supported = match method {
+                "session/list" => capabilities["sessionCapabilities"]["list"].is_object(),
+                "project/list" => capabilities["_meta"]["zcode"]["projectList"] == true,
+                _ => capabilities["_meta"]["zcode"]["modelList"] == true,
+            };
+            if !supported {
+                return Err(Error::new(
+                    "Server does not advertise this list. Upgrade zcode-acp to 0.4.1 or later.",
+                ));
+            }
+            query(&mut socket, 2, method, params).await
+        })
+        .await
+        .map_err(|_| Error::new("Remote ACP list request timed out"))??;
+        println!("{result}");
+        let _ = timeout(HANDSHAKE, socket.close(None)).await;
+        return Ok(());
+    }
     relay(socket, tokio::io::stdin(), tokio::io::stdout(), true).await
 }
 
-pub async fn listen(mut config: Config) -> Result<()> {
+async fn query<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    id: u32,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    let request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+    socket
+        .send(Message::text(request.to_string()))
+        .await
+        .map_err(|_| lost())?;
+    loop {
+        match socket.next().await.ok_or_else(lost)?.map_err(|_| lost())? {
+            Message::Ping(_) | Message::Pong(_) => continue,
+            Message::Text(s) => {
+                let mut reply = parse_object(s.as_bytes())?;
+                if reply.get("id").is_none() {
+                    continue;
+                }
+                if reply["id"] != id
+                    || reply.get("method").is_some()
+                    || reply.get("error").is_some()
+                    || !reply["result"].is_object()
+                {
+                    return Err(Error::new(format!(
+                        "Remote ACP {method} failed. Check the server configuration and requested filter."
+                    )));
+                }
+                return Ok(reply["result"].take());
+            }
+            _ => return Err(lost()),
+        }
+    }
+}
+
+pub async fn listen(config: Config) -> Result<()> {
     let addr: SocketAddr = config
         .network
         .listen
@@ -209,11 +323,6 @@ pub async fn listen(mut config: Config) -> Result<()> {
             "Non-loopback listeners require --tls-cert and --tls-key",
         ));
     }
-    let cwd = std::path::absolute(config.network.workspace.as_deref().unwrap_or("."))?;
-    if !cwd.is_dir() {
-        return Err(Error::invalid("--workspace must be an existing directory"));
-    }
-    config.network.workspace = Some(path_string(cwd));
     let listener = TcpListener::bind(addr).await?;
     eprintln!(
         "Remote ACP listening on {}://{}",
@@ -255,7 +364,7 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
     stop: tokio_util::sync::CancellationToken,
 ) {
     let mut full = false;
-    let check = |req: &Request, res: Response| {
+    let check = |req: &Request, mut res: Response| {
         let auth = req
             .headers()
             .get("authorization")
@@ -266,6 +375,18 @@ async fn handle<S: AsyncRead + AsyncWrite + Unpin>(
             let mut denied = ErrorResponse::new(None);
             *denied.status_mut() = StatusCode::UNAUTHORIZED;
             return Err(denied);
+        }
+        if let Some(header) = req.headers().get("x-zcode-project") {
+            config
+                .network
+                .projects
+                .retain(|p| Some(p.id.as_str()) == header.to_str().ok());
+            if config.network.projects.is_empty() {
+                let mut missing = ErrorResponse::new(None);
+                *missing.status_mut() = StatusCode::NOT_FOUND;
+                return Err(missing);
+            }
+            res.headers_mut().insert("x-zcode-project", header.clone());
         }
         full = req
             .headers()
