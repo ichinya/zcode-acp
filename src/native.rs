@@ -18,13 +18,15 @@ pub struct Native {
     done: Arc<Notify>,
 }
 impl Native {
-    pub fn spawn(cwd: &Path, env: &Env) -> Result<(Self, mpsc::Receiver<Event>)> {
+    pub async fn spawn(cwd: &Path, env: &Env) -> Result<(Self, mpsc::Receiver<Event>)> {
         let entry = find_entry(env)?;
         let runtime = Runtime::resolve(&entry, env);
         let env = runtime.environment(&native_env(&entry, env));
+        let node_args = runtime.node_args(&env).await;
         let mut command = Command::new(&runtime.executable);
         hide(&mut command);
         command
+            .args(node_args)
             .arg(&entry)
             .args(["app-server", "--stdio", "--cwd"])
             .arg(cwd)

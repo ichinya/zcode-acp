@@ -60,7 +60,7 @@ input.on("line", line => {
       type: "model_rate_limited",
       message: "do-not-leak-fixture-secret",
       underlyingErrorMessage: process.env.FAKE_PROVIDER_MESSAGE || "Usage limit reached for 5 hour. Your limit will reset at 20:00.",
-      attribution: { source: "provider", providerErrorCode: "1308", statusCode: 429 },
+      attribution: { source: "provider", providerErrorCode: process.env.FAKE_PROVIDER_CODE || "1308", statusCode: 429 },
     };
     if (mode === "quota-rpc") {
       write({ id: m.id, error: { code: -32603, message: "native failure", data: { error: quotaError } } });

@@ -52,6 +52,7 @@ impl Error {
 fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
     const CONTENT_FILTER: &str =
         "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301).";
+    const TLS_VALIDATION: &str = "Ошибка проверки TLS-сертификата при запросе к провайдеру. Проверьте системные корневые сертификаты, антивирус или прокси.";
     const FIVE_HOURS: &str =
         "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты.";
     const WEEK: &str = "Исчерпан недельный лимит ZCode. Повторите запрос после сброса квоты.";
@@ -73,6 +74,12 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
         .into_iter()
         .flatten()
         {
+            if field
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case("MODEL_TLS_VALIDATION_FAILED"))
+            {
+                return Some(TLS_VALIDATION);
+            }
             match field.as_u64().or_else(|| field.as_str()?.parse().ok()) {
                 Some(1301) => return Some(CONTENT_FILTER),
                 Some(1316 | 1318 | 1320) => return Some(FIVE_HOURS),
@@ -98,6 +105,9 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
             let message = message.to_ascii_lowercase();
             if message.contains("[1301][system detected potentially unsafe or sensitive content") {
                 return Some(CONTENT_FILTER);
+            }
+            if message.contains("tls validation failed for the provider request") {
+                return Some(TLS_VALIDATION);
             }
             if message.contains("today's free usage is used up") {
                 return Some(if message.contains("it resets at 00:00 utc") {
