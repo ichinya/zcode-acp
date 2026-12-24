@@ -271,7 +271,8 @@ impl Agent {
         } else {
             None
         };
-        let (native, mut events) = Native::spawn(&cwd, &state.environment(&self.config.env))?;
+        let (native, mut events) =
+            Native::spawn(&cwd, &state.environment(&self.config.env)).await?;
         let account = Account::new(native.env.clone())?;
         let s = Arc::new(Session {
             _remote_lock: remote_lock,

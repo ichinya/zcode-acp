@@ -615,6 +615,22 @@ fn provider_diagnostics_explain_known_errors_without_disclosing_native_data() {
             "лимит использования",
         ),
         (
+            json!({"attribution":{"providerErrorCode":"MODEL_TLS_VALIDATION_FAILED"},"message":"do-not-leak-secret"}),
+            "TLS-сертификата",
+        ),
+        (
+            json!({"code":"MODEL_TLS_VALIDATION_FAILED","message":"do-not-leak-secret"}),
+            "TLS-сертификата",
+        ),
+        (
+            json!({"data":{"error":{"underlyingErrorMessage":"TLS validation failed for the provider request."}}}),
+            "TLS-сертификата",
+        ),
+        (
+            json!({"message":"TLS handshake timeout"}),
+            "native diagnostic contents omitted",
+        ),
+        (
             json!({"code":429,"message":"Too many requests"}),
             "native diagnostic contents omitted",
         ),
@@ -626,7 +642,65 @@ fn provider_diagnostics_explain_known_errors_without_disclosing_native_data() {
         let e = Error::native(-32603, &diagnostic);
         assert_eq!(e.code, -32603);
         assert!(e.message.contains(expected), "{}", e.message);
+        assert!(!e.message.contains("do-not-leak-secret"), "{}", e.message);
     }
+}
+
+#[test]
+fn node_version_parser_recognizes_semver_and_rejects_noise() {
+    for valid in [b"v24.21.0\r\n".as_slice(), b"v22.15.0\n", b"v24.0.0-rc.1"] {
+        assert!(crate::runtime::is_node_version_output(valid));
+    }
+    for invalid in [
+        b"".as_slice(),
+        b"24.21.0",
+        b"bad option",
+        b"v24.21",
+        b"v24.x.0",
+    ] {
+        assert!(!crate::runtime::is_node_version_output(invalid));
+    }
+}
+
+#[tokio::test]
+async fn runtime_probing_enables_system_ca_only_when_supported() {
+    let t = Temp::new();
+    let entry = t.0.join("zcode.cjs");
+    std::fs::write(&entry, "fixture").unwrap();
+    let make_probe = |name: &str, accepted: bool| {
+        let path = t.0.join(if cfg!(windows) {
+            format!("{name}.cmd")
+        } else {
+            format!("{name}.sh")
+        });
+        let body = if cfg!(windows) {
+            if accepted {
+                "@echo off\r\nif \"%1\"==\"--use-system-ca\" if \"%2\"==\"-v\" (\r\n  echo v24.21.0\r\n  exit /b 0\r\n)\r\nexit /b 9\r\n"
+            } else {
+                "@echo off\r\nexit /b 9\r\n"
+            }
+        } else if accepted {
+            "#!/bin/sh\nif [ \"$1\" = \"--use-system-ca\" ] && [ \"$2\" = \"-v\" ]; then\n  echo v24.21.0\n  exit 0\nfi\nexit 9\n"
+        } else {
+            "#!/bin/sh\nexit 9\n"
+        };
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    };
+    let mut env = Env::new();
+    let ok_exe = make_probe("node-ok", true);
+    env.insert("ZCODE_NODE".into(), path_string(&ok_exe));
+    let ok_runtime = crate::runtime::Runtime::for_platform(&entry, &env, platform());
+    assert_eq!(ok_runtime.node_args(&env).await, vec!["--use-system-ca"]);
+    let old_exe = make_probe("node-old", false);
+    env.insert("ZCODE_NODE".into(), path_string(&old_exe));
+    let old_runtime = crate::runtime::Runtime::for_platform(&entry, &env, platform());
+    assert!(old_runtime.node_args(&env).await.is_empty());
 }
 
 #[tokio::test]

@@ -330,7 +330,7 @@ function embeddedBundle(t) {
   if(process.platform==="darwin") fs.writeFileSync(path.join(contents,"Info.plist"),"<plist><dict><key>CFBundleExecutable</key><string>ZCode Test</string></dict></plist>");
   const entry=path.join(glm,"zcode.cjs");
   fs.writeFileSync(path.join(glm,".node-bundle-meta.json"),JSON.stringify({runtime:"electron-node",entry:"zcode.cjs",platform:`${process.platform}-${process.arch}`}));
-  fs.writeFileSync(entry,`if ((process.env.ELECTRON_RUN_AS_NODE || '') !== process.env.EXPECT_RUN_AS_NODE) throw new Error('Unexpected child Electron flag');\nimport(${JSON.stringify(pathToFileURL(fixture).href)});\n`);
+  fs.writeFileSync(entry,`if ((process.env.ELECTRON_RUN_AS_NODE || '') !== process.env.EXPECT_RUN_AS_NODE) throw new Error('Unexpected child Electron flag');\nif (process.env.EXPECT_SYSTEM_CA === '1' && !process.execArgv.includes('--use-system-ca')) throw new Error('Missing --use-system-ca: ' + JSON.stringify(process.execArgv));\nimport(${JSON.stringify(pathToFileURL(fixture).href)});\n`);
   const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^ZCODE_|TOKEN|SECRET|API_KEY|CREDENTIAL/.test(k)));
   Object.assign(env,{ZCODE_NODE:"",ZCODE_NATIVE_ENTRY:entry,ZCODE_DATA_BASE_DIR:root,ZCODE_ACP_STATE_DIR:path.join(root,"state"),EXPECT_RUN_AS_NODE:"1",ELECTRON_RUN_AS_NODE:"inherited-value"});
   env.PATH=process.platform==="win32"?[path.join(process.env.SystemRoot||"C:\\Windows","System32"),path.join(process.env.SystemRoot||"C:\\Windows","System32","WindowsPowerShell","v1.0")].join(path.delimiter):"/usr/bin:/bin";
@@ -338,9 +338,25 @@ function embeddedBundle(t) {
 }
 const embeddedSupported=["win32","darwin"].includes(process.platform);
 test("bundled runtime creates a session and completes an offline turn with no external Node on PATH",{skip:!embeddedSupported},async t=>{
-  const f=embeddedBundle(t);const a=start(t,"normal",f.env);f.agent=a;
+  const f=embeddedBundle(t);
+  const [major,minor]=process.versions.node.split(".").map(Number);
+  if (major > 23 || (major === 23 && minor >= 8) || (major === 22 && minor >= 15)) f.env.EXPECT_SYSTEM_CA="1";
+  const a=start(t,"normal",f.env);f.agent=a;
   const s=await open(a);assert.equal((await prompt(a,s.sessionId)).stopReason,"end_turn");
   assert.equal(a.updates.filter(u=>u.sessionUpdate==="agent_message_chunk").map(u=>u.content.text).join(""),"Привет 🌍");
+});
+test("runtime without --use-system-ca falls back cleanly without breaking session startup", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zcode-legacy-node-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const wrapper = path.join(root, process.platform === "win32" ? "legacy-node.cmd" : "legacy-node.sh");
+  const body = process.platform === "win32"
+    ? `@echo off\r\nif "%1"=="--use-system-ca" exit /b 9\r\n"${process.execPath}" %*\r\n`
+    : `#!/bin/sh\nif [ "$1" = "--use-system-ca" ]; then exit 9; fi\nexec "${process.execPath}" "$@"\n`;
+  fs.writeFileSync(wrapper, body);
+  if (process.platform !== "win32") fs.chmodSync(wrapper, 0o755);
+  const a = start(t, "normal", { ZCODE_NODE: wrapper });
+  const s = await open(a);
+  assert.equal((await prompt(a, s.sessionId)).stopReason, "end_turn");
 });
 test("doctor reports the automatically selected bundled runtime",{skip:!embeddedSupported},t=>{
   const parentFlag=process.env.ELECTRON_RUN_AS_NODE;
@@ -427,14 +443,18 @@ for (const mode of ["quota-event", "quota-rpc"]) {
     );
   });
 }
-for (const [mode, message, expected] of [
+for (const [mode, message, expected, code] of [
   ["quota-event", "[1301][System detected potentially unsafe or sensitive content in input or generation. Please avoid using prompts that may generate sensitive content. Thank you for your cooperation.][test-request-id]", "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301)."],
   ["quota-event", "Today's free usage is used up. It resets at 00:00 UTC, in 9 h 55 min.", "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."],
   ["quota-event", "Today's free usage is used up.", "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."],
   ["quota-rpc", "MiMo V2.6 Pro is not part of the free tier. Add credits to use every model.", "Выбранная модель недоступна на бесплатном тарифе провайдера. Выберите бесплатную модель или пополните баланс у провайдера."],
+  ["quota-event", "TLS validation failed for the provider request.", "Ошибка проверки TLS-сертификата при запросе к провайдеру. Проверьте системные корневые сертификаты, антивирус или прокси.", "MODEL_TLS_VALIDATION_FAILED"],
 ]) {
   test(`ACP explains provider rejection: ${message}`, async t => {
-    const agent = start(t, mode, { FAKE_PROVIDER_MESSAGE: message + " sensitive fixture detail" });
+    const agent = start(t, mode, {
+      FAKE_PROVIDER_MESSAGE: message + " sensitive fixture detail",
+      ...(code ? { FAKE_PROVIDER_CODE: code } : {}),
+    });
     const session = await open(agent);
     await assert.rejects(prompt(agent, session.sessionId), { code: -32603, message: expected });
   });
