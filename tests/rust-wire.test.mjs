@@ -444,6 +444,9 @@ for (const mode of ["quota-event", "quota-rpc"]) {
   });
 }
 for (const [mode, message, expected, code] of [
+  ["quota-event", "Insufficient Start Plan balance. Switch models or subscribe to a Coding Plan.", "Недостаточно токенов в Start Plan. Выберите другую модель или переключитесь на Coding Plan.", "1005"],
+  ["quota-event", "ZCode account request failed: timeout", "Истекло время ожидания ответа от сервиса аккаунтов ZCode. Проверьте подключение к сети и повторите запрос.", "model_request_failed"],
+  ["quota-rpc", "Cannot connect to API: Connect Timeout Error (attempted address: zcode.z.ai:443, timeout: 10000ms)", "Не удалось подключиться к API за отведённое время. Проверьте подключение к сети и повторите запрос.", "model_request_failed"],
   ["quota-event", "[1301][System detected potentially unsafe or sensitive content in input or generation. Please avoid using prompts that may generate sensitive content. Thank you for your cooperation.][test-request-id]", "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301)."],
   ["quota-event", "Today's free usage is used up. It resets at 00:00 UTC, in 9 h 55 min.", "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."],
   ["quota-event", "Today's free usage is used up.", "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."],

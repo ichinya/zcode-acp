@@ -611,6 +611,33 @@ fn provider_diagnostics_explain_known_errors_without_disclosing_native_data() {
             "баланса в Start Plan",
         ),
         (
+            json!({"data":{"error":{"name":"AiSdkModelAdapterError","data":{
+                "message":"Insufficient Start Plan balance. Switch models or subscribe to a Coding Plan. do-not-leak-secret",
+                "attribution":{"providerErrorCode":"1005","reason":"invalid_request"}
+            }}}}),
+            "Недостаточно токенов в Start Plan",
+        ),
+        (
+            json!({"attribution":{"providerErrorCode":"1005"},"message":"Invalid request"}),
+            "native diagnostic contents omitted",
+        ),
+        (
+            json!({"message":"Turn execution failed","cause":{"message":"ZCode account request failed: timeout do-not-leak-secret"}}),
+            "сервиса аккаунтов ZCode",
+        ),
+        (
+            json!({"underlyingErrorDetail":"Connect Timeout Error (attempted address: do-not-leak-secret)"}),
+            "подключиться к API",
+        ),
+        (
+            json!({"attribution":{"source":"network","reason":"timeout"},"message":"do-not-leak-secret"}),
+            "время ожидания",
+        ),
+        (
+            json!({"attribution":{"source":"tool","reason":"timeout"},"message":"MCP tool timeout"}),
+            "native diagnostic contents omitted",
+        ),
+        (
             json!({"message":"Usage limit reached for 15 hours."}),
             "лимит использования",
         ),
