@@ -57,16 +57,27 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
         "Исчерпан пятичасовой лимит ZCode. Повторите запрос после сброса квоты.";
     const WEEK: &str = "Исчерпан недельный лимит ZCode. Повторите запрос после сброса квоты.";
     const QUOTA: &str = "Исчерпан лимит использования ZCode. Повторите запрос после сброса квоты.";
+    const TIMEOUT: &str =
+        "Истекло время ожидания ответа по сети. Проверьте подключение к сети и повторите запрос.";
     let mut fallback = None;
+    // RPC and turn.failed may wrap the model error in a single data or cause
+    // field. Only inspect known wrappers, never arbitrary request data or stacks.
     for error in [
         diagnostic.pointer("/data/error"),
-        diagnostic.get("data"),
         diagnostic.get("error"),
         Some(diagnostic),
     ]
     .into_iter()
     .flatten()
+    .flat_map(|e| [e.get("data"), e.get("cause"), Some(e)])
+    .flatten()
     {
+        let attribution = &error["attribution"];
+        if matches!(attribution["source"].as_str(), Some("network" | "provider"))
+            && attribution["reason"] == "timeout"
+        {
+            fallback.get_or_insert(TIMEOUT);
+        }
         for field in [
             error.pointer("/attribution/providerErrorCode"),
             error.get("code"),
@@ -103,6 +114,21 @@ fn provider_error_message(diagnostic: &Value) -> Option<&'static str> {
                 );
             }
             let message = message.to_ascii_lowercase();
+            if message.contains("insufficient start plan balance") {
+                return Some(
+                    "Недостаточно токенов в Start Plan. Выберите другую модель или переключитесь на Coding Plan.",
+                );
+            }
+            if message.contains("zcode account request failed: timeout") {
+                return Some(
+                    "Истекло время ожидания ответа от сервиса аккаунтов ZCode. Проверьте подключение к сети и повторите запрос.",
+                );
+            }
+            if attribution["source"] != "tool" && message.contains("connect timeout error") {
+                return Some(
+                    "Не удалось подключиться к API за отведённое время. Проверьте подключение к сети и повторите запрос.",
+                );
+            }
             if message.contains("[1301][system detected potentially unsafe or sensitive content") {
                 return Some(CONTENT_FILTER);
             }

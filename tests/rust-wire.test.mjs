@@ -260,13 +260,14 @@ test("ACP merges user MCP from the profile only when enabled and keeps secrets o
   const dir = path.join(agent.root, ".zcode", "cli");
   fs.mkdirSync(dir, { recursive: true });
   const config = path.join(dir, "config.json");
-  const local = { command: "fixture", env: { EXAMPLE: "private-fixture" } };
+  const local = { command: "fixture", isolation: "workspace", env: { EXAMPLE: "private-fixture" } };
   const remote = { type: "http", url: "https://example.org", headers: { H: "private-header" } };
   fs.writeFileSync(config, JSON.stringify({ mcp: { servers: { local, remote } } }));
   const args = { cwd: process.cwd(), mcpServers: [{ name: "bridge", command: "bb", args: [], env: [] }] };
   const received = () => JSON.parse(fs.readFileSync(path.join(agent.root, "received.json"), "utf8"));
   const session = await agent.request("session/new", args);
   assert.deepEqual(received().map(s => s.name), ["bridge", "local", "remote"]);
+  assert.deepEqual(received().map(s => s.isolation), ["session", "workspace", "session"]);
   assert.deepEqual(received()[1].env, [{ name: "EXAMPLE", value: "private-fixture" }]);
   assert.deepEqual(received()[2].headers, [{ name: "H", value: "private-header" }]);
   assert.doesNotMatch(JSON.stringify([session, agent.updates]), /private-fixture|private-header/);
@@ -444,6 +445,9 @@ for (const mode of ["quota-event", "quota-rpc"]) {
   });
 }
 for (const [mode, message, expected, code] of [
+  ["quota-event", "Insufficient Start Plan balance. Switch models or subscribe to a Coding Plan.", "Недостаточно токенов в Start Plan. Выберите другую модель или переключитесь на Coding Plan.", "1005"],
+  ["quota-event", "ZCode account request failed: timeout", "Истекло время ожидания ответа от сервиса аккаунтов ZCode. Проверьте подключение к сети и повторите запрос.", "model_request_failed"],
+  ["quota-rpc", "Cannot connect to API: Connect Timeout Error (attempted address: zcode.z.ai:443, timeout: 10000ms)", "Не удалось подключиться к API за отведённое время. Проверьте подключение к сети и повторите запрос.", "model_request_failed"],
   ["quota-event", "[1301][System detected potentially unsafe or sensitive content in input or generation. Please avoid using prompts that may generate sensitive content. Thank you for your cooperation.][test-request-id]", "Z.ai остановил запрос или генерацию ответа по правилам обработки содержимого (код 1301)."],
   ["quota-event", "Today's free usage is used up. It resets at 00:00 UTC, in 9 h 55 min.", "Исчерпана суточная бесплатная квота провайдера. Она обновится в 00:00 UTC. После сброса продолжите в этом чате."],
   ["quota-event", "Today's free usage is used up.", "Исчерпана суточная бесплатная квота провайдера. Продолжите в этом чате после сброса квоты."],

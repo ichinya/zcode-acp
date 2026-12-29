@@ -114,6 +114,10 @@ Set `ZCODE_NATIVE_USER_MCP=1` to include enabled user MCP servers from the selec
 
 Чтобы подключить включённые MCP-серверы из `.zcode/cli/config.json` выбранного профиля вместе с серверами ACP-клиента, задайте `ZCODE_NATIVE_USER_MCP=1`. При совпадении имён приоритет у клиента. Если список клиента пуст, серверы выбирает сам ZCode.
 
+Set `"isolation": "workspace"` on a trusted server in `mcp.servers` to reuse its connection across sessions in the same workspace and ZCode runtime. This shares server state, including browser tabs. Omit the field for session isolation. Separate runtime processes do not share connections. For duplicate client names the first entry wins.
+
+Чтобы сеансы одной рабочей папки в одном процессе ZCode использовали общее подключение, добавьте `"isolation": "workspace"` в настройки нужного сервера в `mcp.servers`. Состояние сервера, включая вкладки браузера, станет общим. Без этого поля у каждого сеанса своё подключение. Разные процессы ZCode не делят подключения. Если клиент передал несколько серверов с одинаковым именем, адаптер использует первый.
+
 Requires signed-in ZCode Desktop. The adapter automatically uses ZCode's bundled Electron/Node runtime; a separate Node.js installation is optional. A loose CLI without a recognized bundle uses Node.js 24+ from PATH. Rust is needed only when compiling. Windows session ACLs use Windows PowerShell 5.1.
 
 ACP 0.3.2+ reads ZCode 3.18.2 `enc:v2` sign-in through the existing OS credential store, or Desktop's configured secret/secret file. Legacy `enc:v1` remains supported. Desktop files and credential-store entries are never rewritten.

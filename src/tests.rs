@@ -409,6 +409,17 @@ fn mcp_translates_acp_stdio_and_http_without_extra_fields() {
     assert!(crate::agent::mcp_servers(&json!({})).is_err());
 }
 #[test]
+fn repeated_mcp_names_keep_one_session_scoped_client_definition() {
+    let mut input = vec![json!({"name":"bridge","command":"bb","isolation":"workspace"})];
+    input.extend(vec![json!({"name":"bridge","command":"duplicate"}); 9]);
+    input.push(json!({"name":"another","command":"bb"}));
+    let servers = crate::agent::mcp_servers(&Value::Array(input)).unwrap();
+    assert_eq!(servers.len(), 2);
+    assert_eq!(servers[0]["command"], "bb");
+    assert_eq!(servers[0]["isolation"], "session");
+    assert_eq!(servers[1]["name"], "another");
+}
+#[test]
 fn user_mcp_follows_the_selected_profile_and_keeps_client_precedence() {
     let profile = Temp::new();
     let mut env = profile.env();
@@ -422,7 +433,7 @@ fn user_mcp_follows_the_selected_profile_and_keeps_client_precedence() {
             "old-disabled":{"enable":false,"command":"unused"},
             "broken":{"command":"bad","args":"invalid"},
             "bad-header":{"url":"https://example.org","headers":{"secret":false}},
-            "local":{"command":"tool","args":["abc"],"environment":{"VAR":"1"},"extra":"ignored"},
+            "local":{"command":"tool","args":["abc"],"environment":{"VAR":"1"},"extra":"ignored","isolation":"workspace"},
             "remote":{"type":"remote","url":"https://example.org","http_headers":{"H":"2"}},
             "stream":{"type":"sse","url":"http://localhost/sse","alwaysLoad":true}
         }}}),
@@ -438,7 +449,7 @@ fn user_mcp_follows_the_selected_profile_and_keeps_client_precedence() {
         servers,
         vec![
             client[0].clone(),
-            json!({"name":"local","scope":"user","isolation":"session","command":"tool","args":["abc"],"env":[{"name":"VAR","value":"1"}]}),
+            json!({"name":"local","scope":"user","isolation":"workspace","command":"tool","args":["abc"],"env":[{"name":"VAR","value":"1"}]}),
             json!({"name":"remote","scope":"user","isolation":"session","type":"http","url":"https://example.org","headers":[{"name":"H","value":"2"}]}),
             json!({"name":"stream","scope":"user","isolation":"session","type":"sse","url":"http://localhost/sse","headers":[],"alwaysLoad":true})
         ]
@@ -609,6 +620,33 @@ fn provider_diagnostics_explain_known_errors_without_disclosing_native_data() {
         (
             json!({"data":{"error":{"underlyingErrorMessage": START_BALANCE_ERROR}}}),
             "баланса в Start Plan",
+        ),
+        (
+            json!({"data":{"error":{"name":"AiSdkModelAdapterError","data":{
+                "message":"Insufficient Start Plan balance. Switch models or subscribe to a Coding Plan. do-not-leak-secret",
+                "attribution":{"providerErrorCode":"1005","reason":"invalid_request"}
+            }}}}),
+            "Недостаточно токенов в Start Plan",
+        ),
+        (
+            json!({"attribution":{"providerErrorCode":"1005"},"message":"Invalid request"}),
+            "native diagnostic contents omitted",
+        ),
+        (
+            json!({"message":"Turn execution failed","cause":{"message":"ZCode account request failed: timeout do-not-leak-secret"}}),
+            "сервиса аккаунтов ZCode",
+        ),
+        (
+            json!({"underlyingErrorDetail":"Connect Timeout Error (attempted address: do-not-leak-secret)"}),
+            "подключиться к API",
+        ),
+        (
+            json!({"attribution":{"source":"network","reason":"timeout"},"message":"do-not-leak-secret"}),
+            "время ожидания",
+        ),
+        (
+            json!({"attribution":{"source":"tool","reason":"timeout"},"message":"MCP tool timeout"}),
+            "native diagnostic contents omitted",
         ),
         (
             json!({"message":"Usage limit reached for 15 hours."}),
