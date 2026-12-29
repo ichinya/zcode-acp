@@ -52,7 +52,14 @@ fn user_server(name: &str, entry: &Value) -> Option<Value> {
     {
         return None;
     }
-    let mut server = json!({"name":name, "scope":"user", "isolation":"session"});
+    // Sharing is opt-in in the local profile. Client-supplied bridges can
+    // carry session-specific permissions and must stay session-scoped.
+    let isolation = if entry["isolation"] == "workspace" {
+        "workspace"
+    } else {
+        "session"
+    };
+    let mut server = json!({"name":name, "scope":"user", "isolation":isolation});
     let transport = match entry.get("type") {
         Some(value) => value.as_str()?,
         None if entry["command"].is_string() => "stdio",

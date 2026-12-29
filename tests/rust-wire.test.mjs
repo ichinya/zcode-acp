@@ -260,13 +260,14 @@ test("ACP merges user MCP from the profile only when enabled and keeps secrets o
   const dir = path.join(agent.root, ".zcode", "cli");
   fs.mkdirSync(dir, { recursive: true });
   const config = path.join(dir, "config.json");
-  const local = { command: "fixture", env: { EXAMPLE: "private-fixture" } };
+  const local = { command: "fixture", isolation: "workspace", env: { EXAMPLE: "private-fixture" } };
   const remote = { type: "http", url: "https://example.org", headers: { H: "private-header" } };
   fs.writeFileSync(config, JSON.stringify({ mcp: { servers: { local, remote } } }));
   const args = { cwd: process.cwd(), mcpServers: [{ name: "bridge", command: "bb", args: [], env: [] }] };
   const received = () => JSON.parse(fs.readFileSync(path.join(agent.root, "received.json"), "utf8"));
   const session = await agent.request("session/new", args);
   assert.deepEqual(received().map(s => s.name), ["bridge", "local", "remote"]);
+  assert.deepEqual(received().map(s => s.isolation), ["session", "workspace", "session"]);
   assert.deepEqual(received()[1].env, [{ name: "EXAMPLE", value: "private-fixture" }]);
   assert.deepEqual(received()[2].headers, [{ name: "H", value: "private-header" }]);
   assert.doesNotMatch(JSON.stringify([session, agent.updates]), /private-fixture|private-header/);

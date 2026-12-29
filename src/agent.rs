@@ -58,7 +58,15 @@ pub(crate) fn mcp_servers(value: &Value) -> Result<Vec<Value>> {
     if !value.is_null() && !value.is_array() {
         return Err(Error::invalid("mcpServers must be an array"));
     }
-    Ok(list(value).iter().map(|server| {
+    // Keep the first definition, consistent with client precedence when
+    // adding servers from the local profile. Never combine credentials.
+    let mut names = HashSet::new();
+    let servers = list(value).iter().filter(|server| {
+        server["name"]
+            .as_str()
+            .is_none_or(|name| names.insert(name))
+    });
+    Ok(servers.map(|server| {
         let array = |key: &str| server.get(key).filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]));
         if server["type"] == "http" || server["type"] == "sse" {
             json!({"name":server["name"],"type":server["type"],"url":server["url"],"headers":array("headers"),"isolation":"session"})
