@@ -16,6 +16,12 @@ zcode-acp --permission=accept-edits
 zcode-acp usage --plan start --json
 ```
 
+## Plan approval and questions / Утверждение плана и вопросы
+
+BB and other ACP clients that advertise `clientCapabilities.elicitation.form` receive interactive forms via `elicitation/create`. For `ExitPlanMode`, choose **Approve** to start implementation, **Decline** to stop, or enter feedback to request changes. Full Access still requires an explicit plan decision. `AskUserQuestion` supports single and multiple choices and free text. If forms are unavailable, the turn is cancelled or the user does not respond within 10 minutes, the adapter cancels the question without granting approval.
+
+В BB и других ACP-клиентах с поддержкой `clientCapabilities.elicitation.form` вопросы появляются в чате. Чтобы перейти от плана к реализации, выберите **Approve**. Для отказа выберите **Decline**. Чтобы попросить доработку, напишите замечания в поле свободного ответа. Подтверждение плана требуется и в Full Access. В вопросах ZCode можно выбрать один или несколько вариантов и написать свой ответ. Если клиент не поддерживает формы, задача остановлена пользователем или за 10 минут нет ответа, адаптер отменяет вопрос без подтверждения.
+
 ## Remote ACP / Удалённый ACP
 
 With 0.4.0+ on both ends, run `serve` on the signed-in ZCode machine. Run `connect` as the ACP client's stdio command. Without a subcommand, local stdio works as before.

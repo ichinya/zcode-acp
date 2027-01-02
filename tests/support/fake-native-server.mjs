@@ -16,6 +16,10 @@ input.on("line", line => {
   const m = JSON.parse(line);
   if (Object.hasOwn(m, "jsonrpc")) { write({ id: m.id, error: { code: -32600, message: "No jsonrpc field in ZCode Protocol" } }); return; }
   if (!m.method) {
+    if (mode.startsWith("input-")) {
+      event("turn.completed", {response: JSON.stringify(m.result ?? m.error), resultType: "success"});
+      return;
+    }
     if (pendingPermission) { write({ method: "fixture/permission", params: m }); event("turn.completed", { response: m.result?.decision || "error", resultType: "success" }); pendingPermission = false; }
     else write({ method: "fixture/reply", params: m });
     return;
@@ -68,6 +72,24 @@ input.on("line", line => {
     }
     if (mode === "error") { write({ id: m.id, error: { code: -32000, message: "do-not-leak-fixture-secret" } }); return; }
     write({ id: m.id, result: { accepted: true, sessionId, stateRevision: 1 } });
+    if (mode.startsWith("input-")) {
+      write({method:"session/event",params:{sessionId,seq:++eventSeq,type:"turn.started",turnId:"turn-1",payload:{}}});
+      const questions = [
+        {question:"Which target?", options:[{label:"Local",value:"local",description:"This computer",preview:"preview"}]},
+        {question:"Which tests?",multiSelect:true,options:[{label:"Unit",value:"Unit"},{label:"Wire",value:"Wire"}]},
+        {question:"Notes?",options:[]},
+      ];
+      const params = {
+        sessionId, requestId:"request-1",toolCallId:"tool-1",turnId:mode==="input-stale"?"old":"turn-1",
+        ...(mode==="input-questions"
+          ? {toolName:"AskUserQuestion",schema:{toolName:"AskUserQuestion"},questions,input:{questions}}
+          : {toolName:"ExitPlanMode",schema:{interaction:"plan_approval",toolName:"ExitPlanMode"},
+             input:{plan:"1. Review\n2. Implement",private:"fixture-only"},questions:[{question:"Review this implementation plan."}]})
+      };
+      if (mode==="input-unknown") params.schema.interaction="mcp_elicitation";
+      for (const id of ["server-1","server-2"]) write({id,method:"interaction/requestUserInput",params});
+      return;
+    }
     if (mode === "echo-input") {
       event("turn.completed", { response: m.params.content, resultType: "success" });
       return;
