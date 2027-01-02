@@ -22,6 +22,7 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits", args
   child.stdin.on("error",()=>{}); child.stderr.on("data",c=>{stderr+=c;});
   readline.createInterface({input:child.stdout}).on("line",line=>{
     const m=JSON.parse(line); assert.equal(m.jsonrpc,"2.0");
+    api.order.push(m.params?.update?.sessionUpdate ?? m.method ?? "reply");
     if(m.method==="session/update") {updates.push(m.params.update);return;}
     if(m.method==="elicitation/create") {
       api.forms.push(m.params);
@@ -32,7 +33,7 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits", args
     const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Object.assign(new Error(m.error.message),{code:m.error.code})):p.resolve(m.result);}
   });
   child.once("close",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("ACP exited: "+stderr));}pending.clear();});
-  const api={root,env,updates,permissions,forms:[], disconnect:()=>child.kill(),
+  const api={root,env,updates,permissions,order:[],forms:[], disconnect:()=>child.kill(),
     request(method,params={}) { const id=++counter; return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(new Error("ACP timeout: "+method));},15_000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");}); },
     notify(method,params={}){child.stdin.write(JSON.stringify({jsonrpc:"2.0",method,params})+"\n");},
     async close(){child.stdin.end();const timer=setTimeout(()=>child.kill(),5000);await exit;clearTimeout(timer);},
@@ -41,6 +42,73 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits", args
 }
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
+
+async function waitForLate(check) {
+  for (let i=0; i<500; i++) {
+    if (check()) return;
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.fail("Timed out waiting for background turn fixture");
+}
+const messages = a => a.updates.map(u=>[u.sessionUpdate,u.content?.text]);
+const replies = (...texts) => texts.map(text=>["agent_message_chunk",text]);
+
+test("Background turn arrives while idle, once per turn, with completion fallback",async t=>{
+  const a=start(t,"late-fallback");
+  const {sessionId}=await open(a);
+  assert.equal((await prompt(a,sessionId)).stopReason,"end_turn");
+  fs.writeFileSync(path.join(a.root,"release-late"),"");
+  await waitForLate(()=>a.updates.length>=3);
+  assert.deepEqual(messages(a),replies("FIRST","LATE","FALLBACK"));
+  await prompt(a,sessionId);
+  assert.deepEqual(messages(a),replies("FIRST","LATE","FALLBACK","NEXT"));
+});
+
+test("Background turn cannot complete a new prompt or inherit its permissions",async t=>{
+  const a=start(t,"late-race");
+  await a.request("initialize",forms);
+  const {sessionId}=await open(a);
+  await prompt(a,sessionId);
+  assert.equal((await prompt(a,sessionId)).stopReason,"end_turn");
+  await waitForLate(()=>["perm","ask"].every(id=>fs.existsSync(path.join(a.root,id))) && a.updates.length>=3);
+  assert.deepEqual(messages(a),replies("FIRST","NEXT","LATE"));
+  assert.equal(fs.readFileSync(path.join(a.root,"perm"),"utf8"),"deny");
+  assert.equal(fs.readFileSync(path.join(a.root,"ask"),"utf8"),"cancel");
+  assert.deepEqual(a.permissions,[]);
+  assert.deepEqual(a.forms,[]);
+});
+
+test("Immediate background completion follows the prompt response on the wire",async t=>{
+  const a=start(t,"late-immediate");
+  const {sessionId}=await open(a);
+  await prompt(a,sessionId);
+  await waitForLate(()=>a.updates.length>=2);
+  assert.deepEqual(messages(a),replies("FIRST","LATE"));
+  assert.deepEqual(a.order.slice(-3),["agent_message_chunk","reply","agent_message_chunk"]);
+});
+
+for (const action of ["cancel","close"]) test("Background turn stops on session/"+action, async t=>{
+  const a=start(t,"late-cancel");
+  const {sessionId}=await open(a);
+  await prompt(a,sessionId);
+  fs.writeFileSync(path.join(a.root,"release-late"),"");
+  await waitForLate(()=>fs.existsSync(path.join(a.root,"cancel-barrier")));
+  await a.request("session/"+action,{sessionId});
+  assert.ok(fs.existsSync(path.join(a.root,"stopped")));
+  assert.deepEqual(messages(a),replies("FIRST"));
+});
+
+test("Background history reload hides internal input and replays each saved message once",async t=>{
+  const a=start(t,"late-idle");
+  const {sessionId}=await open(a);
+  await prompt(a,sessionId);
+  fs.writeFileSync(path.join(a.root,"release-late"),"");
+  await waitForLate(()=>a.updates.length===2);
+  await a.request("session/close",{sessionId});
+  a.updates.length=0;
+  await a.request("session/load",{sessionId,cwd:process.cwd(),mcpServers:[]});
+  assert.deepEqual(messages(a),replies("FIRST","LATE"));
+});
 
 const forms = {clientCapabilities:{elicitation:{form:{}}}};
 async function askFixture(a, reply, capabilities = forms) {
