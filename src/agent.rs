@@ -26,6 +26,7 @@ pub struct Agent {
     pub client: Option<Arc<Peer>>,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     creating: Mutex<HashSet<String>>,
+    form_elicitation: AtomicBool,
     closed: AtomicBool,
 }
 pub struct Session {
@@ -46,6 +47,7 @@ pub struct Session {
 struct Turn {
     input: String,
     turn_id: StdMutex<Option<String>>,
+    input_requests: StdMutex<HashSet<String>>,
     tools: StdMutex<HashSet<String>>,
     emitted: AtomicBool,
     cancelled: AtomicBool,
@@ -118,6 +120,7 @@ impl Agent {
             client,
             sessions: Mutex::new(HashMap::new()),
             creating: Mutex::new(HashSet::new()),
+            form_elicitation: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         })
     }
@@ -126,6 +129,10 @@ impl Agent {
     }
     pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> Result<Value> {
         if method == "initialize" {
+            self.form_elicitation.store(
+                p["clientCapabilities"]["elicitation"]["form"].is_object(),
+                Ordering::Release,
+            );
             let remote = self.config.command == "serve";
             return Ok(json!({
                 "protocolVersion":1,
@@ -314,6 +321,10 @@ impl Agent {
                         if let Some(id) = m.get("id") {
                             let s = s.clone();
                             let id = id.clone();
+                            if m["method"] == "interaction/requestUserInput" {
+                                a.dispatch_user_input(&s, id, m).await;
+                                continue;
+                            }
                             tokio::spawn(async move {
                                 let result = a
                                     .interaction(&s, text(&m["method"]), m["params"].clone())
@@ -392,6 +403,42 @@ impl Agent {
                 .send(json!({"method":"session/update","params":{"sessionId":id,"update":update}}))
                 .await;
         }
+    }
+    async fn dispatch_user_input(&self, s: &Session, id: Value, m: Value) {
+        // Bind to the current turn before spawning, even if a new prompt
+        // arrives while the previous question is being cancelled.
+        let active = s.active.lock().await.clone();
+        let p = &m["params"];
+        let key = text(&p["requestId"]);
+        let Some(turn) = active.filter(|turn| {
+            p["sessionId"] == s.id
+                && !key.is_empty()
+                && !s.closing.load(Ordering::Acquire)
+                && turn
+                    .turn_id
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|id| p["turnId"] == *id)
+        }) else {
+            let _ = s.native.peer.reply(id, json!({"action":"cancel"})).await;
+            return;
+        };
+        // ZCode reannounces the same question with new RPC ids. Answering
+        // any one resolves all of them, including retries still in flight.
+        if !turn.input_requests.lock().unwrap().insert(key.to_owned()) {
+            return;
+        }
+        let client = self
+            .client
+            .clone()
+            .filter(|_| self.form_elicitation.load(Ordering::Acquire));
+        let peer = s.native.peer.clone();
+        tokio::spawn(async move {
+            let answer =
+                crate::user_input::ask(client.as_deref(), &m["params"], &turn.cancel).await;
+            let _ = peer.reply(id, answer).await;
+        });
     }
     async fn interaction(&self, s: &Session, method: &str, p: Value) -> Result<Value> {
         if p.get("sessionId").is_some_and(|v| v != &s.id) {
@@ -589,6 +636,7 @@ impl Agent {
         let active = Arc::new(Turn {
             input: uuid::Uuid::new_v4().to_string(),
             turn_id: StdMutex::new(None),
+            input_requests: StdMutex::new(HashSet::new()),
             tools: StdMutex::new(HashSet::new()),
             emitted: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),

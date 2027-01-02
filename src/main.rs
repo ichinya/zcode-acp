@@ -14,6 +14,7 @@ mod rpc;
 mod runtime;
 mod state;
 mod tools;
+mod user_input;
 use common::*;
 use serde_json::json;
 use std::time::Duration;

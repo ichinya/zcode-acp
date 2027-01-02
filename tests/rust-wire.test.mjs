@@ -23,11 +23,16 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits", args
   readline.createInterface({input:child.stdout}).on("line",line=>{
     const m=JSON.parse(line); assert.equal(m.jsonrpc,"2.0");
     if(m.method==="session/update") {updates.push(m.params.update);return;}
+    if(m.method==="elicitation/create") {
+      api.forms.push(m.params);
+      api.onForm?.(m.params, result => child.stdin.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result})+"\n"));
+      return;
+    }
     if(m.method==="session/request_permission") {permissions.push(m.params);child.stdin.write(JSON.stringify({jsonrpc:"2.0",id:m.id,result:{outcome:{outcome:"selected",optionId:extra.CHOICE||"once"}}})+"\n");return;}
     const p=pending.get(m.id);if(p){clearTimeout(p.timer);pending.delete(m.id);m.error?p.reject(Object.assign(new Error(m.error.message),{code:m.error.code})):p.resolve(m.result);}
   });
   child.once("close",()=>{for(const p of pending.values()){clearTimeout(p.timer);p.reject(new Error("ACP exited: "+stderr));}pending.clear();});
-  const api={root,env,updates,permissions, disconnect:()=>child.kill(),
+  const api={root,env,updates,permissions,forms:[], disconnect:()=>child.kill(),
     request(method,params={}) { const id=++counter; return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{pending.delete(id);reject(new Error("ACP timeout: "+method));},15_000);pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");}); },
     notify(method,params={}){child.stdin.write(JSON.stringify({jsonrpc:"2.0",method,params})+"\n");},
     async close(){child.stdin.end();const timer=setTimeout(()=>child.kill(),5000);await exit;clearTimeout(timer);},
@@ -36,6 +41,82 @@ function start(t, mode = "normal", extra = {}, permission = "accept-edits", args
 }
 const open=a=>a.request("session/new",{cwd:process.cwd(),mcpServers:[]});
 const prompt=(a,id)=>a.request("session/prompt",{sessionId:id,prompt:[{type:"text",text:"offline fixture"}]});
+
+const forms = {clientCapabilities:{elicitation:{form:{}}}};
+async function askFixture(a, reply, capabilities = forms) {
+  await a.request("initialize",capabilities);
+  const {sessionId} = await open(a);
+  a.onForm = (_, send) => setTimeout(()=>send(reply),30);
+  await prompt(a,sessionId);
+  assert.deepEqual(a.permissions,[]);
+  for (const form of a.forms) {
+    assert.equal(form.sessionId,sessionId);
+    assert.equal(form.mode,"form");
+    assert.ok(!JSON.stringify(form).includes("fixture-only"));
+  }
+  return JSON.parse(a.updates.at(-1).content.text);
+}
+
+for (const [name,reply,expected] of [
+  ["approved",{action:"accept",content:{answer:"approve"}},{action:"accept",content:{answer:"approve"}}],
+  ["declined",{action:"accept",content:{answer:"decline"}},{action:"decline"}],
+  ["declined by client",{action:"decline"},{action:"decline"}],
+  ["revision",{action:"accept",content:{answer:"other",answer_other:"Add tests"}},{action:"accept",content:{answer:"Add tests"}}],
+  ["ambiguous feedback",{action:"accept",content:{answer:"other",answer_other:" approve "}},{action:"cancel"}],
+  ["cancelled",{action:"cancel"},{action:"cancel"}],
+  ["unrecognised",{action:"accept",content:{}},{action:"cancel"}],
+]) test("Plan approval in full access: "+name,async t=>{
+  const a=start(t,"input-plan",{},"full");
+  assert.deepEqual(await askFixture(a,reply),expected);
+  assert.equal(a.forms.length,1);
+  assert.match(a.forms[0].message,/1\. Review\n2\. Implement/);
+  assert.deepEqual(a.forms[0].requestedSchema.required,["answer"]);
+});
+
+test("Remote user input returns choices, multiple selections and free text once",async t=>{
+  const {client}=await remoteServer(t,"input-questions");
+  const a=client();
+  const content={answer_0:"other",answer_0_other:"Office",answer_1:["Unit","Wire","other"],answer_1_other:"UI",answer_2:"Ship it"};
+  assert.deepEqual(await askFixture(a,{action:"accept",content}),{
+    action:"accept",content:{answers:{"Which target?":"Office","Which tests?":"Unit, Wire, UI","Notes?":"Ship it"}}
+  });
+  assert.equal(a.forms.length,1);
+  const {properties,required}=a.forms[0].requestedSchema;
+  assert.deepEqual(required,["answer_0","answer_1","answer_2"]);
+  assert.equal(properties.answer_0.oneOf[0].description,"This computer\n\npreview");
+  assert.equal(properties.answer_1.items.anyOf[1].const,"Wire");
+  assert.equal(properties.answer_2.type,"string");
+  await a.close();
+});
+
+test("User input rejects a fabricated choice",async t=>{
+  const a=start(t,"input-questions");
+  const content={answer_0:"missing",answer_1:["Unit"],answer_2:"ok"};
+  assert.deepEqual(await askFixture(a,{action:"accept",content}),{action:"cancel"});
+});
+
+for (const mode of ["input-plan","input-stale","input-unknown"]) test("User input fails closed without a supported form: "+mode,async t=>{
+  const a=start(t,mode);
+  const response=await askFixture(a,{action:"accept",content:{answer:"approve"}},mode==="input-plan"?{}:forms);
+  assert.equal(response.action,"cancel");
+  assert.equal(a.forms.length,0);
+});
+
+test("Cancelling user input leaves the next turn interactive",async t=>{
+  const a=start(t,"input-plan");
+  await a.request("initialize",forms);
+  const {sessionId}=await open(a);
+  const shown=new Promise(resolve=>{a.onForm=(_,send)=>resolve(send);});
+  const pending=prompt(a,sessionId);
+  const late=await shown;
+  await a.request("session/cancel",{sessionId});
+  assert.equal((await pending).stopReason,"cancelled");
+  late({action:"accept",content:{answer:"approve"}});
+  a.onForm=(_,send)=>send({action:"decline"});
+  await prompt(a,sessionId);
+  assert.equal(a.forms.length,2);
+  assert.deepEqual(JSON.parse(a.updates.at(-1).content.text),{action:"decline"});
+});
 
 async function remoteServer(t, mode, permissions = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zcode-remote-"));
