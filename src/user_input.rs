@@ -113,7 +113,12 @@ fn resolve(p: &Value, reply: &Value) -> Option<Value> {
     let content = &reply["content"];
     if p["toolName"] == "ExitPlanMode" {
         return match text(&content["answer"]) {
-            "approve" if content.get("answer_other").is_none() => {
+            "approve" => {
+                if let Some(feedback) = content.get("answer_other")
+                    && !feedback.as_str()?.trim().is_empty()
+                {
+                    return None;
+                }
                 Some(json!({"action":"accept","content":{"answer":"approve"}}))
             }
             "decline" => Some(json!({"action":"decline"})),

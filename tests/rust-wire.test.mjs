@@ -59,6 +59,10 @@ async function askFixture(a, reply, capabilities = forms) {
 
 for (const [name,reply,expected] of [
   ["approved",{action:"accept",content:{answer:"approve"}},{action:"accept",content:{answer:"approve"}}],
+  ["empty feedback",{action:"accept",content:{answer:"approve",answer_other:""}},{action:"accept",content:{answer:"approve"}}],
+  ["whitespace feedback",{action:"accept",content:{answer:"approve",answer_other:" \t\n "}},{action:"accept",content:{answer:"approve"}}],
+  ["conflicting feedback",{action:"accept",content:{answer:"approve",answer_other:"Add tests"}},{action:"cancel"}],
+  ["invalid feedback type",{action:"accept",content:{answer:"approve",answer_other:false}},{action:"cancel"}],
   ["declined",{action:"accept",content:{answer:"decline"}},{action:"decline"}],
   ["declined by client",{action:"decline"},{action:"decline"}],
   ["revision",{action:"accept",content:{answer:"other",answer_other:"Add tests"}},{action:"accept",content:{answer:"Add tests"}}],
