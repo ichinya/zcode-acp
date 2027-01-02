@@ -107,7 +107,22 @@ async fn serve<
     let agent = agent::Agent::new(config, Some(peer.clone()));
     let mut tasks = tokio::task::JoinSet::new();
     loop {
-        tokio::select! {_ = tokio::signal::ctrl_c()=>break,event=events.recv()=>{let Some(rpc::Event::Message(m))=event else{break};let method=text(&m["method"]).to_owned();let id=m.get("id").cloned();if id.is_none()&&method!="session/cancel"{continue;}let a=agent.clone();let p=peer.clone();tasks.spawn(async move{let result=a.handle(&method,m.get("params").cloned().unwrap_or_else(||json!({}))).await;if let Some(id)=id{let _=match result{Ok(r)=>p.reply(id,r).await,Err(e)=>p.error(id,e).await};}});},Some(_)=tasks.join_next()=>{}}
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => break,
+            event = events.recv() => {
+                let Some(rpc::Event::Message(m)) = event else {break};
+                let method = text(&m["method"]).to_owned();
+                let id = m.get("id").cloned();
+                if id.is_none() && method != "session/cancel" {continue;}
+                let a = agent.clone();
+                let p = peer.clone();
+                tasks.spawn(async move {
+                    let params = m.get("params").cloned().unwrap_or_else(||json!({}));
+                    a.dispatch(&p, &method, params, id).await;
+                });
+            },
+            Some(_) = tasks.join_next() => {}
+        }
     }
     // Close also resolves active prompts/permissions. In-flight session creation
     // observes the closed flag and tears down its own process before returning.

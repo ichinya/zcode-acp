@@ -1,3 +1,4 @@
+mod delivery;
 use crate::{
     account::Account,
     common::*,
@@ -8,13 +9,14 @@ use crate::{
     rpc::{Event, Peer},
     state::{State, valid_id},
 };
+use delivery::{Delivery, Route};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex as StdMutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
@@ -38,7 +40,7 @@ pub struct Session {
     snapshot: Mutex<Value>,
     state: Mutex<State>,
     active: Mutex<Option<Arc<Turn>>>,
-    seq: AtomicU64,
+    delivery: Mutex<Delivery>,
     closing: AtomicBool,
     cancelling: AtomicBool,
     cancel_operations: Mutex<()>,
@@ -77,7 +79,42 @@ pub(crate) fn mcp_servers(value: &Value) -> Result<Vec<Value>> {
         }
     }).collect())
 }
+fn hidden(v: &Value) -> bool {
+    v["ignored"] == true
+        || v["inputPresentation"]["transcriptVisibility"] == "hidden"
+        || v["visibility"] == "model-only"
+        || v["inputVisibility"] == "model-only"
+        || v["metadata"]["visibility"] == "model-only"
+        || v["metadata"]["inputPresentation"]["transcriptVisibility"] == "hidden"
+}
+
 impl Session {
+    async fn interactive_turn(&self, p: &Value) -> Option<Arc<Turn>> {
+        let delivery = self.delivery.lock().await;
+        let active = self.active.lock().await.clone()?;
+        let bound = active.turn_id.lock().unwrap().clone();
+        if self.closing.load(Ordering::Acquire)
+            || active.cancel.is_cancelled()
+            || p["sessionId"] != self.id
+            || p.get("inputId").is_some_and(|v| v != &active.input)
+            || p["inputSource"] == "background_task"
+            || match p["turnId"].as_str() {
+                Some(id) => bound.as_deref() != Some(id),
+                None => {
+                    p["inputId"] != active.input
+                        && (delivery.background_active() || bound.is_some())
+                        && !active
+                            .tools
+                            .lock()
+                            .unwrap()
+                            .contains(text(&p["toolCallId"]))
+                }
+            }
+        {
+            return None;
+        }
+        Some(active)
+    }
     async fn finish(&self, result: Result<Value>) {
         if let Some(active) = self.active.lock().await.take() {
             active.cancel.cancel();
@@ -127,7 +164,56 @@ impl Agent {
     fn restricted(&self) -> bool {
         self.config.permission.as_deref() == Some("accept-edits")
     }
-    pub async fn handle(self: &Arc<Self>, method: &str, p: Value) -> Result<Value> {
+    pub async fn dispatch(
+        self: &Arc<Self>,
+        peer: &Peer,
+        method: &str,
+        params: Value,
+        id: Option<Value>,
+    ) {
+        let prompt = if method == "session/prompt" {
+            self.sessions
+                .lock()
+                .await
+                .get(text(&params["sessionId"]))
+                .cloned()
+        } else {
+            None
+        };
+        let result = if let Some(s) = &prompt {
+            let mut delivery = s.delivery.lock().await;
+            if !delivery.begin_prompt() {
+                if let Some(id) = id {
+                    let _ = peer
+                        .error(id, Error::invalid("A turn is already in progress"))
+                        .await;
+                }
+                return;
+            }
+            drop(delivery);
+            self.prompt(s.clone(), params).await
+        } else if method == "session/prompt" {
+            Err(Error::invalid("Unknown native session"))
+        } else {
+            self.handle(method, params).await
+        };
+        let delivery = match &prompt {
+            Some(s) => Some(s.delivery.lock().await),
+            None => None,
+        };
+        if let Some(id) = id {
+            let _ = match result {
+                Ok(v) => peer.reply(id, v).await,
+                Err(e) => peer.error(id, e).await,
+            };
+        }
+        if let (Some(s), Some(mut delivery)) = (&prompt, delivery) {
+            for answer in delivery.finish_prompt() {
+                self.publish(s, answer).await;
+            }
+        }
+    }
+    async fn handle(self: &Arc<Self>, method: &str, p: Value) -> Result<Value> {
         if method == "initialize" {
             self.form_elicitation.store(
                 p["clientCapabilities"]["elicitation"]["form"].is_object(),
@@ -174,7 +260,6 @@ impl Agent {
             return self.open(p, method == "session/load").await;
         }
         if ![
-            "session/prompt",
             "session/cancel",
             "session/close",
             "session/set_mode",
@@ -197,7 +282,6 @@ impl Agent {
             .cloned()
             .ok_or_else(|| Error::invalid("Unknown native session"))?;
         match method {
-            "session/prompt" => self.prompt(s, p).await,
             "session/cancel" => {
                 self.cancel(&s).await?;
                 Ok(json!({}))
@@ -298,7 +382,7 @@ impl Agent {
             snapshot: Mutex::new(Value::Null),
             state: Mutex::new(state),
             active: Mutex::new(None),
-            seq: AtomicU64::new(0),
+            delivery: Mutex::default(),
             closing: AtomicBool::new(false),
             cancelling: AtomicBool::new(false),
             cancel_operations: Mutex::new(()),
@@ -325,9 +409,14 @@ impl Agent {
                                 a.dispatch_user_input(&s, id, m).await;
                                 continue;
                             }
+                            let turn = if m["method"] == "interaction/requestPermission" {
+                                s.interactive_turn(&m["params"]).await
+                            } else {
+                                None
+                            };
                             tokio::spawn(async move {
                                 let result = a
-                                    .interaction(&s, text(&m["method"]), m["params"].clone())
+                                    .interaction(&s, text(&m["method"]), m["params"].clone(), turn)
                                     .await;
                                 let _ = match result {
                                     Ok(v) => s.native.peer.reply(id, v).await,
@@ -387,8 +476,31 @@ impl Agent {
                 state.preferences(&snapshot)?;
             }
             if self.closed.load(Ordering::Acquire){return Err(Error::new("Agent is closed"));}self.sessions.lock().await.insert(id.into(),s.clone());
-            let subscribed=s.native.request("session/subscribe",json!({"sessionId":id,"deliveryKind":"desktop-continuous","includeSnapshot":false})).await?;s.seq.store(subscribed["eventSeq"].as_u64().unwrap_or(0),Ordering::Release);
-            if resume{let snapshot=s.snapshot.lock().await;for m in list(&snapshot["messages"]){if m["info"]["role"]!="user"&&m["info"]["role"]!="assistant"{continue;}for part in list(&m["parts"]){if part["type"]=="text"||part["type"]=="reasoning"{let kind=if part["type"]=="reasoning"{"agent_thought_chunk"}else if m["info"]["role"]=="user"{"user_message_chunk"}else{"agent_message_chunk"};self.update(id,json!({"sessionUpdate":kind,"content":{"type":"text","text":part["text"]}})).await;}}}}
+            let mut delivery = s.delivery.lock().await;
+            let subscribed=s.native.request("session/subscribe",json!({"sessionId":id,"deliveryKind":"desktop-continuous","includeSnapshot":false})).await?;
+            delivery.subscribe(subscribed["eventSeq"].as_u64().unwrap_or(0));
+            if resume {
+                let snapshot = s.snapshot.lock().await;
+                let mut seen = HashSet::new();
+                for m in list(&snapshot["messages"]) {
+                    let info = &m["info"];
+                    let user = info["role"] == "user";
+                    if (!user && info["role"] != "assistant") || hidden(info) || hidden(m)
+                        || (user && (info["source"] == "background_task" || info["inputSource"] == "background_task"))
+                        || info["id"].as_str().is_some_and(|id| !seen.insert(id)) {continue;}
+                    for part in list(&m["parts"]) {
+                        if hidden(part) || (user && part["synthetic"] == true) {continue;}
+                        let kind = match text(&part["type"]) {
+                            "reasoning" => "agent_thought_chunk",
+                            "text" if user => "user_message_chunk",
+                            "text" => "agent_message_chunk",
+                            _ => continue,
+                        };
+                        self.update(id,json!({"sessionUpdate":kind,"content":{"type":"text","text":part["text"]}})).await;
+                    }
+                }
+            }
+            drop(delivery);
             let mut response=models::state(&*s.snapshot.lock().await,self.restricted(), &*s.account.lock().await);if !resume{response["sessionId"]=json!(id);}Ok(response)
         }.await;
         if result.is_err() {
@@ -407,20 +519,9 @@ impl Agent {
     async fn dispatch_user_input(&self, s: &Session, id: Value, m: Value) {
         // Bind to the current turn before spawning, even if a new prompt
         // arrives while the previous question is being cancelled.
-        let active = s.active.lock().await.clone();
         let p = &m["params"];
         let key = text(&p["requestId"]);
-        let Some(turn) = active.filter(|turn| {
-            p["sessionId"] == s.id
-                && !key.is_empty()
-                && !s.closing.load(Ordering::Acquire)
-                && turn
-                    .turn_id
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_none_or(|id| p["turnId"] == *id)
-        }) else {
+        let Some(turn) = s.interactive_turn(p).await.filter(|_| !key.is_empty()) else {
             let _ = s.native.peer.reply(id, json!({"action":"cancel"})).await;
             return;
         };
@@ -440,7 +541,13 @@ impl Agent {
             let _ = peer.reply(id, answer).await;
         });
     }
-    async fn interaction(&self, s: &Session, method: &str, p: Value) -> Result<Value> {
+    async fn interaction(
+        &self,
+        s: &Session,
+        method: &str,
+        p: Value,
+        active: Option<Arc<Turn>>,
+    ) -> Result<Value> {
         if p.get("sessionId").is_some_and(|v| v != &s.id) {
             return Err(Error::invalid("Interaction belongs to another session"));
         }
@@ -456,8 +563,9 @@ impl Agent {
                 Ok(s.account.lock().await.official_mcp(&p, &s.cwd).await)
             }
             "interaction/requestPermission" => {
-                let active = s.active.lock().await.clone();
-                let Some(active) = active.filter(|_| !s.closing.load(Ordering::Acquire)) else {
+                let Some(active) = active
+                    .filter(|t| !t.cancel.is_cancelled() && !s.closing.load(Ordering::Acquire))
+                else {
                     return Ok(json!({"decision":"deny","reason":"No active client turn"}));
                 };
                 let Some(client) = &self.client else {
@@ -479,7 +587,8 @@ impl Agent {
                     .await
                 {
                     Ok(v) => {
-                        v["outcome"]["outcome"] == "selected"
+                        !active.cancel.is_cancelled()
+                            && v["outcome"]["outcome"] == "selected"
                             && options.iter().any(|o| {
                                 o["optionId"] == v["outcome"]["optionId"]
                                     && o["kind"] == "allow_once"
@@ -497,33 +606,34 @@ impl Agent {
             }),
         }
     }
+    async fn publish(&self, s: &Session, answer: String) {
+        if !s.closing.load(Ordering::Acquire) {
+            self.update(
+                &s.id,
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":answer}}),
+            ).await;
+        }
+    }
     async fn event(&self, s: &Session, e: &Value) {
-        if e["sessionId"] != s.id {
+        if e["sessionId"] != s.id || s.closing.load(Ordering::Acquire) {
             return;
         }
-        let Some(active) = s.active.lock().await.clone() else {
+        let mut delivery = s.delivery.lock().await;
+        let active = s.active.lock().await.clone();
+        match delivery.route(e, active.as_deref(), s.cancelling.load(Ordering::Acquire)) {
+            Route::Closed => {
+                return s
+                    .finish(Err(Error::new("ZCode session closed during a turn")))
+                    .await;
+            }
+            Route::Publish(answer) => return self.publish(s, answer).await,
+            Route::Ignore => return,
+            Route::Client => {}
+        }
+        let Some(active) = active else {
             return;
         };
-        if let Some(seq) = e["seq"].as_u64() {
-            let prior = s.seq.load(Ordering::Acquire);
-            if seq <= prior {
-                return;
-            }
-            s.seq.store(seq, Ordering::Release);
-        }
         let p = &e["payload"];
-        {
-            let mut turn = active.turn_id.lock().unwrap();
-            if !e["turnId"].is_null() && turn.as_ref().is_some_and(|id| id != text(&e["turnId"])) {
-                return;
-            }
-            if e["type"] == "turn.started" {
-                *turn = e["turnId"].as_str().map(str::to_owned);
-            }
-        }
-        if p.get("inputId").is_some_and(|v| v != &active.input) {
-            return;
-        }
         match text(&e["type"]) {
             "model.streaming" | "tool.updated"
                 if !text(&p["toolCallId"]).is_empty()
@@ -555,10 +665,6 @@ impl Agent {
                 s.finish(result).await;
             }
             "turn.failed" => s.finish(Err(Error::native(-32603, &p["error"]))).await,
-            "session.closed" => {
-                s.finish(Err(Error::new("ZCode session closed during a turn")))
-                    .await
-            }
             _ => {}
         }
     }
@@ -669,7 +775,17 @@ impl Agent {
         let _guard = s.cancel_operations.lock().await;
         s.cancelling.store(true, Ordering::Release);
         let result = async {
-            let Some(active) = s.active.lock().await.clone() else {
+            let mut delivery = s.delivery.lock().await;
+            let background = delivery.background_active();
+            let active = s.active.lock().await.clone();
+            delivery.cancel(active.as_deref());
+            drop(delivery);
+            let Some(active) = active else {
+                if background {
+                    s.native
+                        .request("session/stop", json!({"sessionId":s.id}))
+                        .await?;
+                }
                 return Ok(());
             };
             active.cancelled.store(true, Ordering::Release);

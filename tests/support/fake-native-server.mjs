@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import readline from "node:readline";
 
 const mode = process.env.FAKE_NATIVE_MODE || "normal";
@@ -12,10 +13,70 @@ const snapshot = () => ({
   settings: { model: { current: selectedModel, available: [{ ref: model, label: "Offline fixture", reasoning: { levels: [{ value: "low", label: "Low" }, { value: "high", label: "High" }, { value: "max", label: "Max" }], defaultLevel: "high" } }] }, mode: { current: selectedMode }, thoughtLevel: { enabled: false, available: [] } },
 });
 const event = (type, payload = {}) => write({ method: "session/event", params: { sessionId, seq: ++eventSeq, type, payload } });
+const late = mode.startsWith("late-");
+let sends = 0;
+const marker = name => process.env.ZCODE_DATA_BASE_DIR + "/" + name;
+function frame(turnId, type, payload = {}, seq = ++eventSeq) {
+  if (process.env.FAKE_NATIVE_TRACE) fs.appendFileSync(process.env.FAKE_NATIVE_TRACE,
+    JSON.stringify({sessionId, seq, turnId, type}) + "\n");
+  write({method:"session/event", params:{sessionId, seq, turnId, type, payload}});
+}
+function background(id, source = {}) {
+  frame(id, "turn.started", source);
+  frame(id, "model.streaming", {kind:"reasoning_delta",delta:"private"});
+  frame(id, "model.streaming", {kind:"text_delta",delta:"LA"});
+  frame(id, "model.streaming", {kind:"text_delta",delta:"duplicate"}, eventSeq);
+  frame(id, "model.streaming", {kind:"text_delta",delta:"TE"});
+  frame(id, "turn.completed", {resultType:"success",response:"LATE"});
+}
+function latePrompt({inputId}) {
+  const turn = "fg-" + ++sends;
+  if (sends === 2 && mode === "late-race") {
+    background("foreign", {inputId:"foreign-input"});
+    frame("fg-1","turn.completed",{response:"old"});
+    background("independent", {inputSource:"background_task",inputId:"other"});
+    const params = {sessionId,turnId:"independent",toolCallId:"tool",requestId:"req",options:[{kind:"allow_once",optionId:"once"}]};
+    write({id:"perm",method:"interaction/requestPermission",params});
+    write({id:"ask",method:"interaction/requestUserInput",params});
+  }
+  frame(turn, "turn.started", {inputId});
+  if (sends === 2) frame("foreign","turn.completed",{resultType:"cancelled"});
+  frame(turn, "turn.completed", {resultType:"success",response:sends === 1 ? "FIRST" : "NEXT"});
+  if (sends !== 1 || mode === "late-race") return;
+  if (mode === "late-immediate") return background("bg");
+  const timer = setInterval(() => {
+    if (!fs.existsSync(marker("release-late"))) return;
+    clearInterval(timer);
+    if (mode === "late-cancel") {
+      frame("pending","turn.started",{inputSource:"background_task"});
+      frame("pending","model.streaming",{kind:"text_delta",delta:"partial"});
+      write({id:"cancel-barrier",method:"interaction/requestPermission",params:{sessionId,turnId:"pending",toolCallId:"late"}});
+      return;
+    }
+    frame("obsolete", "session.closed", {}, 1);
+    frame("control", "turn.started", {executionKind:"controlOnly"});
+    frame("control", "turn.completed", {response:"hidden"});
+    background("bg");
+    background("bg"); // new sequence numbers, same turn
+    frame("bad", "turn.started");
+    frame("bad", "model.streaming", {kind:"text_delta", delta:"partial"});
+    frame("bad", "turn.failed");
+    frame("stopped","turn.started");
+    frame("stopped","turn.completed",{response:"cancelled",resultType:"cancelled"});
+    if (mode === "late-fallback") {
+      frame("fallback", "turn.started", {inputSource:"background_task",inputVisibility:"model-only",input:"private"});
+      frame("fallback", "turn.completed", {response:"FALLBACK",resultType:"success"});
+    }
+  },10);
+}
 input.on("line", line => {
   const m = JSON.parse(line);
   if (Object.hasOwn(m, "jsonrpc")) { write({ id: m.id, error: { code: -32600, message: "No jsonrpc field in ZCode Protocol" } }); return; }
   if (!m.method) {
+    if (late) {
+      fs.writeFileSync(marker(m.id), m.result?.decision ?? m.result?.action ?? "error");
+      return;
+    }
     if (mode.startsWith("input-")) {
       event("turn.completed", {response: JSON.stringify(m.result ?? m.error), resultType: "success"});
       return;
@@ -39,6 +100,24 @@ input.on("line", line => {
   if (m.method === "fixture/reverse") {
     held.push(m);
     if (held.length === 2) for (const request of held.reverse()) write({ id: request.id, result: request.params });
+    return;
+  }
+  if (late && m.method === "session/close") {
+    background("after-close");
+  }
+  if (late && m.method === "session/list") {
+    write({id:m.id,result:{sessions:m.params.sessionIds.map(sessionId=>({sessionId}))}});
+    return;
+  }
+  if (late && m.method === "session/resume") {
+    sessionId = m.params.sessionId;
+    const message = (id,role,text,info={}) => ({info:{id,role,...info}, parts:[{type:"text",text}]});
+    const last = message("a2","assistant","LATE");
+    write({id:m.id,result:{...snapshot(),messages:[
+      message("a1","assistant","FIRST"),
+      message("u2","user","private",{visibility:"model-only"}),
+      last,last
+    ]}});
     return;
   }
   if (m.method === "session/create" || m.method === "session/resume") {
@@ -72,15 +151,18 @@ input.on("line", line => {
     }
     if (mode === "error") { write({ id: m.id, error: { code: -32000, message: "do-not-leak-fixture-secret" } }); return; }
     write({ id: m.id, result: { accepted: true, sessionId, stateRevision: 1 } });
+    if (late) return latePrompt(m.params);
     if (mode.startsWith("input-")) {
-      write({method:"session/event",params:{sessionId,seq:++eventSeq,type:"turn.started",turnId:"turn-1",payload:{}}});
+      // Each native turn has a fresh identity, including after cancellation.
+      const turnId = "turn-" + ++sends;
+      write({method:"session/event",params:{sessionId,seq:++eventSeq,type:"turn.started",turnId,payload:{}}});
       const questions = [
         {question:"Which target?", options:[{label:"Local",value:"local",description:"This computer",preview:"preview"}]},
         {question:"Which tests?",multiSelect:true,options:[{label:"Unit",value:"Unit"},{label:"Wire",value:"Wire"}]},
         {question:"Notes?",options:[]},
       ];
       const params = {
-        sessionId, requestId:"request-1",toolCallId:"tool-1",turnId:mode==="input-stale"?"old":"turn-1",
+        sessionId, requestId:"request-1",toolCallId:"tool-1",turnId:mode==="input-stale"?"old":turnId,
         ...(mode==="input-questions"
           ? {toolName:"AskUserQuestion",schema:{toolName:"AskUserQuestion"},questions,input:{questions}}
           : {toolName:"ExitPlanMode",schema:{interaction:"plan_approval",toolName:"ExitPlanMode"},
@@ -126,6 +208,12 @@ input.on("line", line => {
     event("tool.updated", { kind: "scheduled", toolCallId: "t1", toolName: "read", input: { path: "AGENTS.md" } });
     event("tool.updated", { kind: "result", toolCallId: "t1", result: { content: "ok" } });
     event("turn.completed", { response: "Привет 🌍", resultType: "success" }); return;
+  }
+  if (mode === "late-cancel" && m.method === "session/stop") {
+    frame("pending","turn.completed",{response:"after stop",resultType:"success"});
+    frame("pending","turn.started",{});
+    frame("pending","turn.completed",{response:"after stop",resultType:"success"});
+    fs.writeFileSync(marker("stopped"),"yes");
   }
   if (m.method === "session/stop") { event("turn.completed", { response: "", resultType: "cancelled" }); }
   write({ id: m.id, result: m.params });
